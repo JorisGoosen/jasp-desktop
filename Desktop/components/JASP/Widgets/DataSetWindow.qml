@@ -31,6 +31,30 @@ FocusScope
 	readonly property int		currentType:		shownDataSet ? shownDataSet.dataSetType : -1
 	readonly property bool		isComputed:			shownDataSet && currentType !== computedDataSetTypeNotComputed
 
+	//Collapsed = only the header strip is shown (the tab bar above the window also opens and
+	//closes it, so this is just for peeking at the data without losing the pane).
+	property bool				collapsed:			false
+	property real				expandedHeight:		-1
+
+	function toggleCollapsed()
+	{
+		collapsed = !collapsed
+
+		//The window lives in the DataPanel's SplitView (as dataSetLoader's item): collapse
+		//shrinks the pane to its header strip, expanding restores the previous height.
+		var loader = parent
+		if(loader && loader.SplitView)
+		{
+			if(collapsed)
+			{
+				expandedHeight = loader.SplitView.preferredHeight
+				loader.SplitView.preferredHeight = contentHeader.height + 2 * jaspTheme.generalAnchorMargin
+			}
+			else if(expandedHeight > 0)
+				loader.SplitView.preferredHeight = expandedHeight
+		}
+	}
+
 	//The shared input-filter row serves every single-input type; the merge pane manages
 	//its own inputs instead (its first input becomes the hidden run anchor).
 	readonly property bool		usesSharedInputFilter:	isComputed && currentType !== computedDataSetTypeMerge
@@ -349,9 +373,10 @@ component RecipeColumnCheckList: ColumnLayout
 		anchors.margins:		jaspTheme.generalAnchorMargin
 		spacing:				6 * jaspTheme.uiScale
 
-		// ---------- header ----------
+		// ---------- header (stays visible when collapsed) ----------
 		RowLayout
 		{
+			id:					contentHeader
 			Layout.fillWidth:	true
 
 			Text
@@ -365,6 +390,18 @@ component RecipeColumnCheckList: ColumnLayout
 
 			JaspControls.MenuButton
 			{
+				id:					collapseButton
+				height:				30 * preferencesModel.uiScale
+				width:				height
+				radius:				height
+				iconSource:			jaspTheme.iconPath + "collapse.png"
+				rotation:			dataSetWindow.collapsed ? 0 : 180
+				onClicked:			dataSetWindow.toggleCollapsed()
+				toolTip:			dataSetWindow.collapsed ? qsTr("Expand dataset window") : qsTr("Collapse dataset window")
+			}
+
+			JaspControls.MenuButton
+			{
 				id:					closeButton
 				height:				30 * preferencesModel.uiScale
 				width:				height
@@ -374,6 +411,15 @@ component RecipeColumnCheckList: ColumnLayout
 				toolTip:			qsTr("Close dataset window")
 			}
 		}
+
+		// ---------- everything below the header collapses ----------
+		ColumnLayout
+		{
+			id:						collapsibleContent
+			Layout.fillWidth:		true
+			Layout.fillHeight:		true
+			visible:				!dataSetWindow.collapsed
+			spacing:				6 * jaspTheme.uiScale
 
 		// ---------- description ----------
 		TextField
@@ -947,6 +993,7 @@ component RecipeColumnCheckList: ColumnLayout
 				color:			jaspTheme.red
 				font:			jaspTheme.fontCode
 				wrapMode:		Text.Wrap
+			}
 			}
 		}
 	}

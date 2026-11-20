@@ -1,6 +1,7 @@
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick
+import JASP.Controls	as JaspControls
 
 
 Rectangle
@@ -69,11 +70,134 @@ Rectangle
 		}
 	}
 
+	//The always-visible tab bar: every dataset appears as a header tab (it opens/closes the
+	//DataSetWindow and switches the shown dataset) with its filters as tabs next to it (they
+	//open/close the FilterWindow). The windows themselves show underneath, in the SplitView.
+	Rectangle
+	{
+		id:					tabsBackground
+		anchors
+		{
+			top:			parent.top
+			left:			parent.left
+			right:			parent.right
+			leftMargin:		rootDataset.leftHandSpace
+		}
+		color:				jaspTheme.uiBackground
+		border.width:		1
+		border.color:		jaspTheme.buttonBorderColor
+		height:				tabsFlickable.height + jaspTheme.generalAnchorMargin + 1 //+1 for line on the bottom
+		z:					1
+		clip:				true
+
+		Flickable
+		{
+			id:				tabsFlickable
+			anchors
+			{
+				top:			tabsBackground.top
+				left:			tabsBackground.left
+				right:			tabsBackground.right
+				margins:		jaspTheme.generalAnchorMargin
+			}
+			implicitHeight:	tabsRow.height
+			height:			tabsRow.height
+			contentHeight:	tabsRow.height
+			contentWidth:	tabsRow.width
+
+			RowLayout
+			{
+				id:		tabsRow
+				z:		2
+				width:	Math.max(implicitWidth, tabsFlickable.width)
+
+				Repeater
+				{
+					model:	filterModel.filterDropDownList
+
+					FilterWindowTabButton
+					{
+						property string labelText:			modelData["label"]
+						property string valueText:			modelData["value"]
+						property string entryDataSetName:	modelData["dataSetName"] !== undefined ? modelData["dataSetName"] : ""
+
+						isDataSetHeader:	valueText == "-" || valueText == "*"
+						dataSetName:		entryDataSetName
+						text:				doSeparator ? "" : labelText
+
+						buttonActive:		isDataSetHeader ? valueText == "*" : filterModel.currentFilterId == valueText
+						showTextField:		isDataSetHeader ? buttonActive : (buttonActive && filterModel.currentFilter != "DEFAULT_FILTER")
+						doSeparator:		valueText == "---"
+
+						onClicked:
+						{
+							if(doSeparator)
+								return	//the "+"-button inside the separator entry adds a filter
+
+							if(isDataSetHeader)
+							{
+								//The dataset tab opens/closes the DataSetWindow; an inactive
+								//dataset's tab also switches to it first.
+								if(buttonActive)
+									mainWindow.dataSetWindowVisible = !mainWindow.dataSetWindowVisible
+								else
+								{
+									dataSetPackage.workspace.setShownDataSet(dataSetName)
+									mainWindow.dataSetWindowVisible = true
+								}
+								return
+							}
+
+							//A filter tab switches to that filter and opens the window; the
+							//active tab closes it again. Unapplied constructor edits get the
+							//usual save/discard/cancel route (which can cancel the switch).
+							var switchOrClose = function()
+							{
+								if(buttonActive)
+									filterModel.filterVisible = false
+								else
+								{
+									filterModel.currentFilterId = valueText
+									filterModel.filterVisible = true
+								}
+							}
+
+							if(filterLoader.item)
+								filterLoader.item.askIfChanged(switchOrClose)
+							else
+								switchOrClose()
+						}
+					}
+				}
+
+				JaspControls.MenuButton
+				{
+					id:						addDataSetButtonTop
+					iconSource:				jaspTheme.iconPath + "/round_addition.png"
+					onClicked:				mainWindow.addNewDataSet()
+					radius:					height
+					toolTip:				qsTr("New dataset")
+				}
+
+				Item
+				{
+					Layout.fillWidth: true
+				}
+			}
+		}
+	}
+
     SplitView
     {
 		id:					splitViewData
-		anchors.fill:		parent
-		anchors.leftMargin: rootDataset.leftHandSpace
+		anchors
+		{
+			top:			tabsBackground.bottom
+			left:			parent.left
+			right:			parent.right
+			bottom:			parent.bottom
+			leftMargin:		rootDataset.leftHandSpace
+		}
 		orientation:		Qt.Vertical
 		
 		Loader

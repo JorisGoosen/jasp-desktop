@@ -73,7 +73,7 @@ FocusScope
 			anchors.top:			dataStatusBar.bottom
 			anchors.left:			parent.left
 			anchors.right:			parent.right
-			anchors.bottom:			dataSelectionBar.top
+			anchors.bottom:			parent.bottom
 
 			itemHorizontalPadding:	8 * jaspTheme.uiScale
 			itemVerticalPadding:	8 * jaspTheme.uiScale
@@ -400,101 +400,5 @@ FocusScope
 			}
 		}
 		
-		Rectangle
-		{
-			id:				dataSelectionBar			
-			color:			jaspTheme.uiBackground
-			border.color:	jaspTheme.grayLighter
-			border.width:	1
-			
-			anchors.left:	parent.left
-			anchors.right:	parent.right
-			anchors.bottom:	parent.bottom
-			
-			height:			dataTabButtons.height + jaspTheme.generalAnchorMargin * 2
-			//z:				-1
-			
-			Rectangle
-			{
-				anchors
-				{
-					top:			parent.top
-					left:			parent.left
-					right:			parent.right
-					bottom:			dataTabButtonsFlickable.top
-					topMargin:		border.width * -1
-					bottomMargin:	-1
-				}
-				
-				//z:				1
-				
-				color:			jaspTheme.white
-				border.color:	jaspTheme.uiBorder
-				border.width:	1
-				
-			}
-			
-		
-			Flickable
-			{
-				id:					dataTabButtonsFlickable
-				clip:				true
-				contentWidth:		dataTabButtons.width
-				contentHeight:		dataTabButtons.height
-					
-	
-				anchors
-				{
-					top:		parent.top
-					left:		parent.left
-					right:		parent.right
-					bottom:		parent.bottom
-					topMargin:	jaspTheme.generalAnchorMargin
-				}
-				
-				RowLayout
-				{
-					id:		dataTabButtons
-					
-					Repeater
-					{
-						model:			dataSetPackage.workspace
-						
-						DataSetTabButton
-						{
-							required property string	name
-							required property string	title
-							required property string	description
-							required property bool		columnIsComputed
-							
-							dataSetName:		name
-							description:		description
-							text:				title
-							isComputed:			columnIsComputed
-							//buttonActive:		dataSetPackage.workspace.shownDataSet && dataSetPackage.workspace.shownDataSet.name === name
-							//showTextField:		buttonActive
-							onClicked:
-							{
-								//The active tab (whose click used to do nothing) toggles the
-								//DataSetWindow; an inactive tab switches datasets as before.
-								if(buttonActive)
-									mainWindow.dataSetWindowVisible = !mainWindow.dataSetWindowVisible
-								else
-									dataSetPackage.workspace.setShownDataSet(name)
-							}
-						}
-					
-					}
-					
-					JaspControls.MenuButton
-					{
-						id:						addDataSetButtonEasy
-						iconSource:				jaspTheme.iconPath + "/round_addition.png"
-						onClicked:				mainWindow.addNewDataSet()
-						radius:					height
-					}
-				}
-			}
-		}
 	}
 }
