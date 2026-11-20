@@ -18,6 +18,7 @@
 #include "scriptconstructormodel.h"
 #include "scriptnode.h"
 #include "scriptconstructorregistry.h"
+#include "datasetrecipes.h"
 
 #include <json/json.h>
 #include <random>
@@ -349,6 +350,131 @@ void TestEngine::testComputedDataSet()
 		QCoreApplication::processEvents();
 
 	QCOMPARE(spy.count(), 0);
+
+	disconnect(DataSetPackage::pkg(), &DataSetPackage::runComputedDataSet, _engines, &EngineSync::computeDataSet);
+}
+
+void TestEngine::testComputedDataSetRecipes()
+{
+	//The recipe generators' R, run through the REAL engine chain: long-to-wide, a merge whose
+	//foreign input rides the qualified-reference sidecar machinery, and wide-to-long back.
+	QVERIFY2(_data,			"No dataset!");
+	QVERIFY2(_engines,		"No EngineSync!");
+	QVERIFY2(_engineRep,	"No EngineRepresentation!");
+
+	_engines->startStoppedEngine(_engineRep);
+	connect(DataSetPackage::pkg(), &DataSetPackage::runComputedDataSet, _engines, &EngineSync::computeDataSet, Qt::QueuedConnection);
+
+	QSignalSpy spy(_engineRep, SIGNAL(computeDataSetSucceeded(int, const QString &, bool)));
+	QVERIFY2(spy.isValid(), "Spy is broken!");
+
+	auto waitComputed = [&](DataSet * dataSet) -> bool
+	{
+		bool gotIt = false;
+		while(!gotIt && spy.wait(120000))
+		{
+			while(spy.count() > 0)
+			{
+				QVariantList response = spy.takeFirst();
+				if(response[0].toInt() == dataSet->id())
+					gotIt = true;
+			}
+		}
+		if(!gotIt)
+			return false;
+
+		dataSet->checkForUpdates();
+
+		QElapsedTimer waitTimer;
+		waitTimer.start();
+		while(dataSet->invalidated() && waitTimer.elapsed() < 5000)
+			QCoreApplication::processEvents();
+
+		return !dataSet->invalidated();
+	};
+
+	auto columnRefJson = [](const std::string & name, const std::string & dataSetTitle = "", const std::string & filterName = "")
+	{
+		Json::Value ref;
+		ref["columnName"] = name;
+		if(!dataSetTitle.empty())	ref["dataSetTitle"]	= dataSetTitle;
+		if(!filterName.empty())		ref["filterName"]	= filterName;
+		return ref;
+	};
+
+	// --- long to wide: V1 identifies the rows, facGender's levels (f/m) become columns ---
+	DataSet * wide = Workspace::singleton()->createComputedDataSet("recipeWide", _data->defaultFilter()->id());
+	QVERIFY2(wide, "Could not create the wide dataset!");
+
+	Json::Value longParams;
+	longParams["idColumns"] = Json::Value(Json::arrayValue);
+	longParams["idColumns"].append(columnRefJson("V1"));
+	longParams["conditionColumns"] = Json::Value(Json::arrayValue);
+	longParams["conditionColumns"].append(columnRefJson("facGender"));
+	longParams["measureColumns"] = Json::Value(Json::arrayValue);
+	longParams["measureColumns"].append(columnRefJson("contNormal"));
+
+	wide->setRCode(DataSetRecipes::longToWideRCode(longParams));
+	QVERIFY2(waitComputed(wide), "The long-to-wide recipe never computed");
+	QVERIFY2(wide->column("V1"),				"The wide dataset lost the id column");
+	QVERIFY2(wide->column("contNormal.f"),		"The wide dataset should have contNormal.f");
+	QVERIFY2(wide->column("contNormal.m"),		"The wide dataset should have contNormal.m");
+
+	// --- merge: the wide dataset (primary, bare) with the raw data (foreign, qualified refs) ---
+	DataSet * merged = Workspace::singleton()->createComputedDataSet("recipeMerged", wide->defaultFilter()->id());
+	QVERIFY2(merged, "Could not create the merged dataset!");
+
+	Json::Value mergeParams;
+	mergeParams["inputs"] = Json::Value(Json::arrayValue);
+	Json::Value input1;
+	input1["keyColumns"] = Json::Value(Json::arrayValue);
+	input1["keyColumns"].append(columnRefJson("V1"));
+	input1["columns"] = Json::Value(Json::arrayValue);
+	input1["columns"].append(columnRefJson("contNormal.f"));
+	mergeParams["inputs"].append(input1);
+	Json::Value input2;
+	input2["keyColumns"] = Json::Value(Json::arrayValue);
+	input2["keyColumns"].append(columnRefJson("V1", fq(_data->title())));
+	input2["columns"] = Json::Value(Json::arrayValue);
+	input2["columns"].append(columnRefJson("contExpon", fq(_data->title())));
+	mergeParams["inputs"].append(input2);
+	mergeParams["joins"] = Json::Value(Json::arrayValue);
+	Json::Value join;
+	join["type"] = "inner";
+	mergeParams["joins"].append(join);
+
+	merged->setRCode(DataSetRecipes::mergeRCode(mergeParams));
+	QVERIFY2(waitComputed(merged), "The merge recipe never computed");
+	QVERIFY2(merged->column("V1"),				"The merged dataset lost the key column");
+	QVERIFY2(merged->column("contNormal.f"),	"The merged dataset should carry the first input's column");
+	QVERIFY2(merged->column("contExpon"),		"The merged dataset should carry the foreign input's column");
+	QVERIFY2(merged->rowCount() == _data->rowCount(), "An inner merge on the unique key keeps every row");
+
+	// --- wide to long: back from the wide shape, both gender levels stacked ---
+	DataSet * longAgain = Workspace::singleton()->createComputedDataSet("recipeLong", wide->defaultFilter()->id());
+	QVERIFY2(longAgain, "Could not create the long dataset!");
+
+	Json::Value wideParams;
+	wideParams["idColumns"] = Json::Value(Json::arrayValue);
+	wideParams["idColumns"].append(columnRefJson("V1"));
+	wideParams["measureGroups"] = Json::Value(Json::arrayValue);
+	Json::Value group;
+	group["valueColumnName"] = "contNormal";
+	group["measureColumns"] = Json::Value(Json::arrayValue);
+	group["measureColumns"].append(columnRefJson("contNormal.f"));
+	group["measureColumns"].append(columnRefJson("contNormal.m"));
+	wideParams["measureGroups"].append(group);
+	wideParams["levels"] = Json::Value(Json::arrayValue);
+	wideParams["levels"].append("f");
+	wideParams["levels"].append("m");
+	wideParams["keyColumnName"] = "gender";
+
+	longAgain->setRCode(DataSetRecipes::wideToLongRCode(wideParams));
+	QVERIFY2(waitComputed(longAgain), "The wide-to-long recipe never computed");
+	QVERIFY2(longAgain->column("V1"),			"The long dataset lost the id column");
+	QVERIFY2(longAgain->column("gender"),		"The long dataset should have the levels column");
+	QVERIFY2(longAgain->column("contNormal"),	"The long dataset should have the value column");
+	QVERIFY2(longAgain->rowCount() == 2 * wide->rowCount(), "Stacking two levels doubles the rows");
 
 	disconnect(DataSetPackage::pkg(), &DataSetPackage::runComputedDataSet, _engines, &EngineSync::computeDataSet);
 }

@@ -101,6 +101,8 @@ private slots:
 	// (transitively) depends on it, or the recompute cascade would livelock.
 	void	testComputedDataSetCycleDetection();
 
+	void	testConstructorJsonCrossDatasetPatching();
+
 	// Undo regression: the drop-levels command stores its old value as the enum name so undo/redo
 	// (which restore via dropLevelsTypeFromQString) do not throw missingEnumVal.
 	void	testUndoColumnDropLevels();
@@ -407,6 +409,10 @@ private slots:
 	void	testScriptConstructorDefaultFilterJson();
 	void	testScriptConstructorAllowedColumnTypes();
 	void	testScriptConstructorRowFunctionFreeSlot();
+
+	void	testScriptConstructorDataFrameToR();
+
+	void	testDatasetRecipeRCode();
 
 	// Malformed constructorJson (corrupt .jasp files) must never throw or crash: garbage is
 	// rejected, mistyped/corrupt formulas are skipped.

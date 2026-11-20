@@ -23,6 +23,7 @@ private slots:
     void    testComputedColumns();
 	void    testComputedColumnCascade();
 	void    testComputedDataSet();
+    void    testComputedDataSetRecipes();
     void    testVariableInfoPerFilter();
 	void    testEngineRegistryPropagatesColumnMutations();
 	void	testScriptConstructorFuzz();

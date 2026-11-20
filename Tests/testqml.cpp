@@ -83,6 +83,17 @@ void TestQml::qmlEngineAvailable(QQmlEngine *engine)
 	// registration happens in the MainWindow constructor (not at static init).
 	qmlRegisterType<ScriptConstructorView>("JASP", 1, 0, "ScriptConstructor");
 	qmlRegisterUncreatableMetaObject(ScriptConstructorEnums::staticMetaObject, "JASP", 1, 0, "ScriptConstructorMode", "enums only");
+
+	// DataSetWindow.qml reads mainWindow / dataSetPackage and the computedDataSetType
+	// context ints - all normally registered by the MainWindow constructor. The harness
+	// has no MainWindow and no DataSetPackage singleton, so: the stub carries just the
+	// window-visibility flag, the package is absent (the window's bindings guard on it),
+	// and the enum values are exposed as the same int context properties the app uses.
+	engine->rootContext()->setContextProperty("mainWindow",							&_qmlTestMainWindow);
+	engine->rootContext()->setContextProperty("dataSetPackage",						QVariant());
+	engine->rootContext()->setContextProperty("computedDataSetTypeNotComputed",		int(computedDataSetType::notComputed));
+	engine->rootContext()->setContextProperty("computedDataSetTypeRCode",			int(computedDataSetType::rCode));
+	engine->rootContext()->setContextProperty("computedDataSetTypeConstructorCode",	int(computedDataSetType::constructorCode));
 }
 
 void TestQml::cleanupTestCase()

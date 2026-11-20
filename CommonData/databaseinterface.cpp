@@ -183,6 +183,8 @@ void DatabaseInterface::_upgradeDBStatements(Version originalVersion)
 		runStatements("ALTER TABLE DataSets  ADD COLUMN error				TEXT NULL;");
 	if(!tableHasColumn("DataSets", "defaultInputFilter"))
 		runStatements("ALTER TABLE DataSets  ADD COLUMN defaultInputFilter INT NULL;");
+	if(!tableHasColumn("DataSets", "constructorJson"))
+		runStatements("ALTER TABLE DataSets  ADD COLUMN constructorJson	TEXT NULL;");
 	//Not tied to a version: both were added while jaspfiles were already being written with the version number of their release
 	if(!tableHasColumn("DataSets", "csvDelimiter"))
 		runStatements("ALTER TABLE DataSets ADD COLUMN csvDelimiter INT DEFAULT 0;");
@@ -310,24 +312,25 @@ void DatabaseInterface::dataSetLoad(int dataSetId, std::string & title, std::str
 	runStatements("SELECT dataFilePath, title, dataFileTimestamp, description, databaseJson, emptyValuesJson, revision, dataFileSynch, csvDelimiter, importLocale FROM DataSets WHERE id = ?;", prepare, processRow);
 }
 
-void DatabaseInterface::dataSetSetComputedInfo(int dataSetId, bool invalidated, computedColumnType codeType, const std::string & rCode, const std::string & error, int defaultInputFilter)
+void DatabaseInterface::dataSetSetComputedInfo(int dataSetId, bool invalidated, computedDataSetType dataSetType, const std::string & rCode, const std::string & error, int defaultInputFilter, const std::string & constructorJson)
 {
 	JASPTIMER_SCOPE(DatabaseInterface::dataSetSetComputedInfo);
 
-	runStatements("UPDATE DataSets SET invalidated=?, codeType=?, rCode=?, error=?, defaultInputFilter=? WHERE id=?;", [&](sqlite3_stmt * stmt)
+	runStatements("UPDATE DataSets SET invalidated=?, codeType=?, rCode=?, error=?, defaultInputFilter=?, constructorJson=? WHERE id=?;", [&](sqlite3_stmt * stmt)
 	{
-		std::string codeT = computedColumnTypeToString(codeType);
+		std::string codeT = computedDataSetTypeToString(dataSetType);
 
 		sqlite3_bind_int(stmt,  1, int(invalidated));
 		sqlite3_bind_text(stmt, 2, codeT.c_str(),		codeT.length(),		SQLITE_TRANSIENT);
 		sqlite3_bind_text(stmt, 3, rCode.c_str(),		rCode.length(),		SQLITE_TRANSIENT);
 		sqlite3_bind_text(stmt, 4, error.c_str(),		error.length(),		SQLITE_TRANSIENT);
 		sqlite3_bind_int(stmt,  5, defaultInputFilter);
-		sqlite3_bind_int(stmt,  6, dataSetId);
+		sqlite3_bind_text(stmt, 6, constructorJson.c_str(),	constructorJson.length(),	SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt,  7, dataSetId);
 	});
 }
 
-void DatabaseInterface::dataSetGetComputedInfo(int dataSetId, bool & invalidated, computedColumnType & codeType, std::string & rCode, std::string & error, int & defaultInputFilter)
+void DatabaseInterface::dataSetGetComputedInfo(int dataSetId, bool & invalidated, computedDataSetType & dataSetType, std::string & rCode, std::string & error, int & defaultInputFilter, std::string & constructorJson)
 {
 	JASPTIMER_SCOPE(DatabaseInterface::dataSetGetComputedInfo);
 
@@ -340,23 +343,23 @@ void DatabaseInterface::dataSetGetComputedInfo(int dataSetId, bool & invalidated
 	{
 		int colCount = sqlite3_column_count(stmt);
 
-		assert(colCount == 5);
+		assert(colCount == 6);
 
 					invalidated			= sqlite3_column_int(		stmt,	0);
 		std::string codeTypeStr			= _wrap_sqlite3_column_text(stmt,	1);
 					rCode				= _wrap_sqlite3_column_text(stmt,	2);
 					error				= _wrap_sqlite3_column_text(stmt,	3);
 					defaultInputFilter	= sqlite3_column_int(		stmt,	4);
+					constructorJson		= _wrap_sqlite3_column_text(stmt,	5);
 
-		codeType = computedColumnType::notComputed;
+		//The stored strings are the same value names computedColumnType used to persist, so
+		//files written before computedDataSetType existed load unchanged.
+		dataSetType = computedDataSetType::notComputed;
 		if (!codeTypeStr.empty())
-		{
-			try { codeType = computedColumnTypeFromString(codeTypeStr); }
-			catch(...) {}
-		}
+			dataSetType = computedDataSetTypeFromString(codeTypeStr, computedDataSetType::notComputed);
 	};
 
-	runStatements("SELECT invalidated, codeType, rCode, error, defaultInputFilter FROM DataSets WHERE id = ?;", prepare, processRow);
+	runStatements("SELECT invalidated, codeType, rCode, error, defaultInputFilter, constructorJson FROM DataSets WHERE id = ?;", prepare, processRow);
 }
 
 int DatabaseInterface::dataSetColCount(int dataSetId)

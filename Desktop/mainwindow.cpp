@@ -875,6 +875,13 @@ void MainWindow::loadQML()
 	_qml->rootContext()->setContextProperty("computedColumnTypeNotComputed",			int(computedColumnType::notComputed)			);
 	_qml->rootContext()->setContextProperty("computedColumnTypeConstructorCode",		int(computedColumnType::constructorCode)		);
 	_qml->rootContext()->setContextProperty("computedColumnTypeAnalysisNotComputed",	int(computedColumnType::analysisNotComputed)	);
+
+	_qml->rootContext()->setContextProperty("computedDataSetTypeNotComputed",			int(computedDataSetType::notComputed)			);
+	_qml->rootContext()->setContextProperty("computedDataSetTypeRCode",					int(computedDataSetType::rCode)					);
+	_qml->rootContext()->setContextProperty("computedDataSetTypeConstructorCode",		int(computedDataSetType::constructorCode)		);
+	_qml->rootContext()->setContextProperty("computedDataSetTypeLongToWide",			int(computedDataSetType::longToWide)			);
+	_qml->rootContext()->setContextProperty("computedDataSetTypeWideToLong",			int(computedDataSetType::wideToLong)			);
+	_qml->rootContext()->setContextProperty("computedDataSetTypeMerge",					int(computedDataSetType::merge)					);
 	_qml->rootContext()->setContextProperty("moduleLibrary",							_moduleLibrary									);
 	_qml->rootContext()->setContextProperty("csvPreviewModel",							_csvPreviewModel								);
 
@@ -3144,6 +3151,15 @@ void MainWindow::setDownloadNewJASPUrl(QString downloadNewJASPUrl)
 
 	_downloadNewJASPUrl = downloadNewJASPUrl;
 	emit downloadNewJASPUrlChanged(_downloadNewJASPUrl);
+}
+
+void MainWindow::setDataSetWindowVisible(bool dataSetWindowVisible)
+{
+	if (_dataSetWindowVisible == dataSetWindowVisible)
+		return;
+
+	_dataSetWindowVisible = dataSetWindowVisible;
+	emit dataSetWindowVisibleChanged();
 }
 
 QQmlContext * MainWindow::giveRootQmlContext()

@@ -733,7 +733,7 @@ void DataSet::dbLoad(int id, std::function<void(float)> progressCallback, Versio
 
 	db().dataSetLoad(_dataSetId, _title, _dataFilePath, _dataFileTimestamp, _description, databaseJson, emptyVals, _revision, _dataFileSynch, _csvDelimiter, _importLocale);
 
-	db().dataSetGetComputedInfo(_dataSetId, _invalidated, _codeType, _rCode, _error, _defaultInputFilterId);
+	db().dataSetGetComputedInfo(_dataSetId, _invalidated, _dataSetType, _rCode, _error, _defaultInputFilterId, _constructorJson);
 
 	Json::Reader().parse(databaseJson,	_database);
 
@@ -1104,15 +1104,50 @@ DataSet * DataSet::defaultInputDataSet() const
 	return input ? input->data() : nullptr;
 }
 
+std::set<int> DataSet::allInputFilterIds() const
+{
+	std::set<int> ids;
+
+	if(_defaultInputFilterId >= 0)
+		ids.insert(_defaultInputFilterId);
+
+	//The live list: every qualified reference in this dataset's code is an input too. The same
+	//scan the engine-request builders do (Workspace::referencedFilterIdsInCode), so the loop
+	//walkers and the engine can never disagree about what this dataset reads.
+	if(_workspace)
+		for(const int filterId : _workspace->referencedFilterIdsInCode(_rCode))
+			ids.insert(filterId);
+
+	return ids;
+}
+
+bool DataSet::dependsOnDataSet(DataSet * other) const
+{
+	if(!other || !_workspace)
+		return false;
+
+	for(const int filterId : allInputFilterIds())
+	{
+		Filter * filter = _workspace->filterById(filterId);
+		if(filter && filter->data() == other)
+			return true;
+	}
+
+	return false;
+}
+
 bool DataSet::iShouldBeSentAgain()
 {
 	if(!invalidated())
 		return false;
 
-	DataSet * input = defaultInputDataSet();
-
-	if(input && input->isComputed() && input->invalidated())
-		return false;
+	//Wait for any input dataset (the persisted input selection or a code-referenced one) that is
+	//itself a computed dataset still waiting for its own (re)compute. In a cycle every
+	//participant waits for every other: the loop message from refreshComputedDataSetLoopWarnings
+	//tells the user to break the circle.
+	for(DataSet * input : _workspace->computedDataSetInputDataSets(this))
+		if(input->isComputed() && input->invalidated())
+			return false;
 
 	return true;
 }
@@ -1121,7 +1156,7 @@ void DataSet::dbUpdateComputedDatasetStuff()
 {
 	std::string oldError = _error;
 
-	db().dataSetSetComputedInfo(_dataSetId, _invalidated, _codeType, _rCode, _error, _defaultInputFilterId);
+	db().dataSetSetComputedInfo(_dataSetId, _invalidated, _dataSetType, _rCode, _error, _defaultInputFilterId, _constructorJson);
 	incRevision();
 
 	if(oldError != _error)
@@ -1142,15 +1177,30 @@ bool DataSet::setRCode(const std::string & rCode)
 	return true;
 }
 
-void DataSet::setCodeType(computedColumnType codeType)
+void DataSet::setDataSetType(computedDataSetType dataSetType)
 {
-	if(codeType == _codeType)
+	if(dataSetType == _dataSetType)
 		return;
 
-	_codeType = codeType;
+	_dataSetType = dataSetType;
 
 	dbUpdateComputedDatasetStuff();
-	emit codeTypeChanged();
+	emit dataSetTypeChanged();
+}
+
+bool DataSet::setConstructorJson(const std::string & constructorJson)
+{
+	if(_constructorJson == constructorJson)
+		return false;
+
+	_constructorJson = constructorJson;
+
+	//Persist (alongside the rest of the computed-dataset state) but do NOT invalidate:
+	//the rCode set that accompanies a constructor apply triggers the run.
+	dbUpdateComputedDatasetStuff();
+	emit constructorJsonChanged();
+
+	return true;
 }
 
 void DataSet::setInvalidated(bool invalidated)
@@ -1159,7 +1209,7 @@ void DataSet::setInvalidated(bool invalidated)
 		return;
 
 	_invalidated = invalidated;
-	db().dataSetSetComputedInfo(_dataSetId, _invalidated, _codeType, _rCode, _error, _defaultInputFilterId);
+	db().dataSetSetComputedInfo(_dataSetId, _invalidated, _dataSetType, _rCode, _error, _defaultInputFilterId, _constructorJson);
 	incRevision();
 	emit invalidatedChanged();
 }
@@ -1185,25 +1235,15 @@ bool DataSet::setDefaultInputFilterId(int defaultInputFilterId)
 	if(defaultInputFilterId == _defaultInputFilterId)
 		return true;
 
-	//Refuse to introduce a cycle (A <- B <- A) between computed datasets: a computed dataset must
-	//not depend on an input filter that (transitively) depends on it, or the recompute cascade would livelock.
-	if(_workspace && defaultInputFilterId >= 0)
-	{
-		Filter * inputFilter = _workspace->filterById(defaultInputFilterId);
-		DataSet * target = inputFilter ? inputFilter->data() : nullptr;
-		if (target && _workspace->wouldCreateComputedDataSetLoop(this, target))
-		{
-			setError("The filter chosen as input for this computed dataset would create a loop between the computed datasets.");
-			dbUpdateComputedDatasetStuff();
-			return false;
-		}
-	}
+	//No loop refusal here anymore: loops among computed datasets are a warning (same philosophy
+	//as computed columns), detected by refreshComputedDataSetLoopWarnings and surfaced in the
+	//DataSetWindow. The user picks their inputs; the sweep tells them when it cannot settle.
 
 	_defaultInputFilterId = defaultInputFilterId;
 	invalidate();
 
-	//Clear any previously surfaced input-loop error: picking a valid input must not leave the earlier
-	//"would create a loop" error persisting.
+	//Clear any previously surfaced loop error: picking a (new) input must not leave an earlier
+	//loop message persisting - the sweep re-detects when the new graph still has a cycle.
 	dbUpdateComputedDatasetStuff();
 	if(!_error.empty())
 		setError("");
@@ -1231,29 +1271,25 @@ bool DataSet::tryAndRunComputedDataset()
 
 void DataSet::checkForDependentDatasetsToBeSent(bool refreshMe)
 {
-	//Invalidate this (if refreshMe) and every computed dataset that reads from this one.
+	//Invalidate this (if refreshMe) and every computed dataset that reads from this one - via its
+	//persisted input selection or via qualified references in its code.
 	for(DataSet * ds : _workspace->dataSets())
-		if(ds->isComputed() && ((ds == this && refreshMe) || ds->defaultInputDataSet() == this))
+		if(ds->isComputed() && ((ds == this && refreshMe) || ds->dependsOnDataSet(this)))
 			ds->invalidate();
 
-	//Anti-livelock guard: if the computed-dataset dependency graph somehow contains a cycle (e.g.
-	//restored from an old file), do not keep requesting computations; mark the participants with an
-	//error instead so the user breaks the circle.
-	std::string loopError;
-	if (_workspace->computedDataSetsHaveLoop(loopError))
-	{
-		for (DataSet * ds : _workspace->dataSets())
-			if (ds->isComputed() && ds->invalidated())
-				ds->setError(loopError);
-		return;
-	}
+	//Loop guard: when the computed-dataset graph contains a cycle the participants cannot make
+	//progress (each waits for the others, see iShouldBeSentAgain). Mark them with the loop
+	//message (visible in the DataSetWindow) but DO let the dispatch below run: loops are a
+	//warning, never a refusal (same philosophy as computed columns), and an unrelated cycle must
+	//not block unrelated datasets from computing.
+	_workspace->refreshComputedDataSetLoopWarnings();
 
 	//Re-dispatch only the datasets that were invalidated above (plus dependents). Crucially, this must
 	//NOT re-dispatch `this` when refreshMe is false: handleDataSetChanged() (which runs on any data
 	//reload, including the reload right after a successful compute) calls this with refreshMe=false and
 	//`this` still invalidated at that moment; re-dispatching it there would recompute it forever.
 	for(DataSet * ds : _workspace->dataSets())
-		if(ds->isComputed() && ((ds == this && refreshMe) || ds->defaultInputDataSet() == this))
+		if(ds->isComputed() && ((ds == this && refreshMe) || ds->dependsOnDataSet(this)))
 			if(ds->iShouldBeSentAgain())
 				ds->tryAndRunComputedDataset();
 }
@@ -1910,6 +1946,13 @@ void DataSet::handleDataSetChanged( int						dataSetID,
 
 	}
 
+	//Cross-dataset patching: computed datasets, filters and computed columns in OTHER datasets
+	//may reference this dataset's columns - bare via their input filter (a computed dataset's
+	//constructor tree), or stamped qualified refs in their constructor trees. Keep those trees
+	//in sync; rCode texts are deliberately NOT text-patched (the engine fails those loudly).
+	if(_workspace && (changeNameColumns.size() || missingColumns.size()))
+		_workspace->patchConstructorJsonsForColumnChurn(this, fq(changeNameColumns), fq(missingColumns));
+
 	_encoder->setCurrentNames(	getColumnTypesMap());
 
 	for(Column * col : computedColumns())
@@ -1996,12 +2039,18 @@ void DataSet::setTitle(const QString &title)
 	if(_title == fq(uniqueTitle))
 		return;
 
+	const std::string oldTitle = _title;
 	_title = fq(uniqueTitle);
 
 	emit titleChanged();
 
 	if(_workspace)
+	{
 		emit _workspace->dataSetTitleChanged(id());
+
+		//stamped constructor nodes carry the dataset's TITLE: rewrite them everywhere.
+		_workspace->patchConstructorJsonsForDataSetRetitle(this, oldTitle);
+	}
 
 	dbUpdate();
 }

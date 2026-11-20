@@ -11,7 +11,7 @@ FocusScope
 	signal doubleClicked()
 	
 	property alias isMainDataViewer:		dataTableView.isMainDataViewer
-	property real calculatedMinimumHeight:	200 * jaspTheme.uiScale + (!computeDataSetPanel.visible ? 0 : computeDataSetPanel.height + jaspTheme.generalAnchorMargin)
+	property real calculatedMinimumHeight:	200 * jaspTheme.uiScale
 
 	Rectangle
 	{
@@ -73,7 +73,7 @@ FocusScope
 			anchors.top:			dataStatusBar.bottom
 			anchors.left:			parent.left
 			anchors.right:			parent.right
-			anchors.bottom:			computeDataSetPanel.visible ? computeDataSetPanel.top : dataSelectionBar.top
+			anchors.bottom:			dataSelectionBar.top
 
 			itemHorizontalPadding:	8 * jaspTheme.uiScale
 			itemVerticalPadding:	8 * jaspTheme.uiScale
@@ -473,7 +473,15 @@ FocusScope
 							isComputed:			columnIsComputed
 							//buttonActive:		dataSetPackage.workspace.shownDataSet && dataSetPackage.workspace.shownDataSet.name === name
 							//showTextField:		buttonActive
-							onClicked:			dataSetPackage.workspace.setShownDataSet(name)
+							onClicked:
+							{
+								//The active tab (whose click used to do nothing) toggles the
+								//DataSetWindow; an inactive tab switches datasets as before.
+								if(buttonActive)
+									mainWindow.dataSetWindowVisible = !mainWindow.dataSetWindowVisible
+								else
+									dataSetPackage.workspace.setShownDataSet(name)
+							}
 						}
 					
 					}
@@ -487,15 +495,6 @@ FocusScope
 					}
 				}
 			}
-		}
-		
-		ComputeDataSetPanel
-		{
-			id:						computeDataSetPanel
-			anchors.left:			parent.left
-			anchors.right:			parent.right
-			anchors.bottom:			dataSelectionBar.top
-			visible:				dataSetPackage.workspace.shownDataSet && dataSetPackage.workspace.shownDataSet.codeType === computedColumnTypeRCode
 		}
 	}
 }

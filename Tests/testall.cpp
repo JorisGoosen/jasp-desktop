@@ -35,6 +35,8 @@
 #include "columnencoder.h"
 #include "databridge.h"
 #include "rbridge.h"
+#include "datasetrecipes.h"
+#include "r_functionwhitelist.h"
 #include "analysisbase.h"
 #include "models/listmodel.h"	// the provider-update participation rule + reconcile
 #include "analysisform.h"
@@ -2153,9 +2155,9 @@ void TestAll::testComputedDataSetCycleDetection()
 	QVERIFY(b->id() != c->id());
 	QVERIFY(a->id() != c->id());
 
-	a->setCodeType(computedColumnType::rCode);
-	b->setCodeType(computedColumnType::rCode);
-	c->setCodeType(computedColumnType::rCode);
+	a->setDataSetType(computedDataSetType::rCode);
+	b->setDataSetType(computedDataSetType::rCode);
+	c->setDataSetType(computedDataSetType::rCode);
 
 	std::string err;
 	QVERIFY(!ws->computedDataSetsHaveLoop(err));
@@ -2167,16 +2169,170 @@ void TestAll::testComputedDataSetCycleDetection()
 	QCOMPARE(b->defaultInputFilterId(), a->defaultFilter()->id());
 	QVERIFY(!ws->computedDataSetsHaveLoop(err));
 
-	//A depending on C would close the chain into a loop (A <- C <- B <- A) and must be refused,
-	//leaving A without an input (the value is unchanged).
-	QVERIFY(!a->setDefaultInputFilterId(c->defaultFilter()->id()));
-	QCOMPARE(a->defaultInputFilterId(), -1);
+	//A depending on C closes the chain into a loop (A <- C <- B <- A). Loops are no longer
+	//refused (same philosophy as computed columns): the input is set, the detector reports the
+	//cycle, and the sweep marks the invalidated participants with the loop message.
+	QVERIFY(a->setDefaultInputFilterId(c->defaultFilter()->id()));
+	QVERIFY(ws->computedDataSetsHaveLoop(err));
+	QVERIFY(!err.empty());
+	QVERIFY(!a->error().empty());	//a was the invalidated participant when the sweep ran
 
-	//Likewise A depending on B while B depends on A is a loop and must be refused.
-	QVERIFY(!a->setDefaultInputFilterId(b->defaultFilter()->id()));
-	QCOMPARE(a->defaultInputFilterId(), -1);
+	//Likewise A depending on B while B depends on A is a loop.
+	QVERIFY(a->setDefaultInputFilterId(b->defaultFilter()->id()));
+	QVERIFY(ws->computedDataSetsHaveLoop(err));
 
+	//Breaking the circle clears the loop message again (and only it).
+	QVERIFY(b->setDefaultInputFilterId(-1));
 	QVERIFY(!ws->computedDataSetsHaveLoop(err));
+	QVERIFY(a->error().empty());
+}
+
+void TestAll::testConstructorJsonCrossDatasetPatching()
+{
+	QVERIFY(_newPkgWithDataSet());
+
+	Workspace * ws = _pkg->workspace();
+	QVERIFY(ws);
+
+	//Three datasets: Alpha (the churned data source), Beta (computed, input = Alpha), Gamma
+	//(computed, input = Beta) - so a churn in Alpha must reach Beta's BARE nodes but not
+	//Gamma's (Gamma's bare nodes are Beta's columns; its Alpha references are stamped).
+	CSVImporter importer;
+	const std::string csvPath = fq(_testLibrary().absoluteFilePath("csv/debug.csv"));
+
+	DataSet * alpha = ws->createDataSet();
+	QVERIFY(alpha);
+	importer.loadDataSet(csvPath, alpha, [](int){});
+	alpha->setTitle("Alpha");
+
+	DataSet * beta = ws->createDataSet();
+	QVERIFY(beta);
+	importer.loadDataSet(csvPath, beta, [](int){});
+	beta->setTitle("Beta");
+
+	DataSet * gamma = ws->createDataSet();
+	QVERIFY(gamma);
+	importer.loadDataSet(csvPath, gamma, [](int){});
+	gamma->setTitle("Gamma");
+
+	beta->setDataSetType(computedDataSetType::constructorCode);
+	QVERIFY(beta->setDefaultInputFilterId(alpha->defaultFilter()->id()));
+
+	gamma->setDataSetType(computedDataSetType::constructorCode);
+	QVERIFY(gamma->setDefaultInputFilterId(beta->defaultFilter()->id()));
+
+	Json::StreamWriterBuilder compact;
+	compact["indentation"] = "";
+
+	auto columnNode = [&compact](const std::string & name, const std::string & dataSetStamp = "", const std::string & filterStamp = "")
+	{
+		Json::Value col;
+		col["nodeType"]			= "Column";
+		col["columnName"]		= name;
+		col["columnTypeUser"]	= -1;
+		col["columnTypeDrop"]	= -1;
+		if(!dataSetStamp.empty())	col["dataSetName"]	= dataSetStamp;
+		if(!filterStamp.empty())	col["filterName"]	= filterStamp;
+		return Json::writeString(compact, col);
+	};
+
+	// Beta's constructor tree: a bare node (Alpha's column via the input filter) plus a stamped
+	// self-reference (pointing at Beta itself).
+	auto setBetaConstructor = [&]()
+	{
+		Json::Value tree;
+		tree["formulas"] = Json::arrayValue;
+		Json::Value & df = tree["formulas"][0];
+		df["nodeType"]			= "RowFunction";
+		df["functionName"]		= "data.frame";
+		df["droppedItems"]		= Json::arrayValue;
+		df["droppedItems"].append(columnNode("contNormal"));
+		df["droppedItems"].append(columnNode("contBinom", "Beta"));
+		df["droppedItemNames"]	= Json::arrayValue;
+		df["droppedItemNames"].append("x");
+		df["droppedItemNames"].append("y");
+		beta->setConstructorJson(Json::writeString(compact, tree));
+	};
+
+	// Gamma's constructor tree: one node stamped at Beta.
+	auto setGammaConstructor = [&](const std::string & stamp, const std::string & filterStamp = "")
+	{
+		Json::Value tree;
+		tree["formulas"] = Json::arrayValue;
+		Json::Value & df = tree["formulas"][0];
+		df["nodeType"]			= "RowFunction";
+		df["functionName"]		= "data.frame";
+		df["droppedItems"]		= Json::arrayValue;
+		df["droppedItems"].append(columnNode("contNormal", stamp, filterStamp));
+		gamma->setConstructorJson(Json::writeString(compact, tree));
+	};
+
+	// readers for the assertions
+	auto droppedColumnName = [](const std::string & jsonStr, int index) -> std::string
+	{
+		Json::Value json;
+		if(!Json::Reader().parse(jsonStr, json) || !json["formulas"][0]["droppedItems"][index].isString())
+			return "<unparseable>";
+		Json::Value inner;
+		if(!Json::Reader().parse(json["formulas"][0]["droppedItems"][index].asString(), inner))
+			return "<unparseable child>";
+		if(inner.isNull())
+			return "<nulled>";
+		return inner["columnName"].asString();
+	};
+	auto droppedStamp = [](const std::string & jsonStr, int index) -> std::string
+	{
+		Json::Value json;
+		if(!Json::Reader().parse(jsonStr, json) || !json["formulas"][0]["droppedItems"][index].isString())
+			return "<unparseable>";
+		Json::Value inner;
+		if(!Json::Reader().parse(json["formulas"][0]["droppedItems"][index].asString(), inner))
+			return "<unparseable child>";
+		return inner["dataSetName"].asString();
+	};
+
+	// --- column rename in Alpha reaches Beta's bare nodes, not Gamma's Beta-stamped node ---
+	setBetaConstructor();
+	setGammaConstructor("Beta");
+
+	strstrmap renameContNormal{ {"contNormal", "contNormalRenamed"} };
+	ws->patchConstructorJsonsForColumnChurn(alpha, renameContNormal, {});
+
+	QCOMPARE(droppedColumnName(beta->constructorJson(), 0), std::string("contNormalRenamed"));
+	QCOMPARE(droppedColumnName(gamma->constructorJson(), 0), std::string("contNormal"));	//stamped at Beta: untouched
+
+	// --- a churn in Beta reaches its own stamped self-reference and Gamma's stamped node ---
+	strstrmap renameContBinom{ {"contBinom", "contBinomRenamed"} };
+	ws->patchConstructorJsonsForColumnChurn(beta, renameContBinom, {});
+
+	QCOMPARE(droppedColumnName(beta->constructorJson(), 1), std::string("contBinomRenamed"));
+	QCOMPARE(droppedColumnName(gamma->constructorJson(), 0), std::string("contNormal"));
+
+	// --- column removal in Alpha nulls Beta's bare node (loud empty slot), leaves Gamma alone ---
+	ws->patchConstructorJsonsForColumnChurn(alpha, {}, {"contNormalRenamed"});
+
+	QCOMPARE(droppedColumnName(beta->constructorJson(), 0), std::string("<nulled>"));
+	QCOMPARE(droppedColumnName(gamma->constructorJson(), 0), std::string("contNormal"));
+
+	// --- retitle rewrites the stamps everywhere ---
+	setBetaConstructor();
+	beta->setTitle("Beta2");
+
+	QCOMPARE(droppedStamp(beta->constructorJson(), 1), std::string("Beta2"));
+	QCOMPARE(droppedStamp(gamma->constructorJson(), 0), std::string("Beta2"));
+
+	// --- a named-filter rename rewrites the filter stamps on its nodes ---
+	Filter * named = alpha->createFilter("MyFilter", true);
+	QVERIFY(named);
+	setGammaConstructor("Alpha", "MyFilter");
+
+	named->setName("MyFilterRenamed");
+
+	Json::Value gammaJson;
+	QVERIFY(Json::Reader().parse(gamma->constructorJson(), gammaJson));
+	Json::Value gammaChild;
+	QVERIFY(Json::Reader().parse(gammaJson["formulas"][0]["droppedItems"][0].asString(), gammaChild));
+	QCOMPARE(gammaChild["filterName"].asString(), std::string("MyFilterRenamed"));
 }
 
 void TestAll::testUndoColumnDropLevels()
@@ -8255,6 +8411,162 @@ void TestAll::testScriptConstructorRowFunctionFreeSlot()
 	QCOMPARE(model.toR(), std::string("rowMeanNaRm(contNormal.scale, contBinom.scale)"));
 }
 
+void TestAll::testScriptConstructorDataFrameToR()
+{
+	QVERIFY(_newPkgWithDataSet());
+
+	// data.frame is the dataset builder: variadic like the row functions, but its R
+	// emission is the plain base-R name (no NaRm helper) and it is offered only in
+	// ComputedDataSet mode (palette coverage in testScriptConstructorFunctionPalette).
+	ScriptConstructorModel model;
+	model.setMode(ScriptConstructorMode::ComputedDataSet);
+
+	auto * dataFrame = new ScriptNodeRowFunction("data.frame");
+	dataFrame->addChild(nullptr);
+	model.insertNode(dataFrame, DropTarget::root());
+
+	auto * col = new ScriptNodeColumn("contNormal");
+	model.insertNode(col, DropTarget{DropTarget::Kind::RowFunctionArg, dataFrame, 0, {"string", "boolean", "number"}, false, false});
+
+	auto * col2 = new ScriptNodeColumn("contBinom");
+	model.insertNode(col2, DropTarget{DropTarget::Kind::RowFunctionArg, dataFrame, 1, {"string", "boolean", "number"}, false, false});
+
+	QCOMPARE(model.toR(), std::string("data.frame(contNormal.scale, contBinom.scale)"));
+
+	//Named arguments: user-entered labels prefix their slot's expression - bare when a valid
+	//R identifier, backtick-quoted (with escapes) otherwise. They live with the SLOT.
+	model.setRowFunctionChildLabel(dataFrame, 0, "width");
+	model.setRowFunctionChildLabel(dataFrame, 1, "some odd name!");
+	QCOMPARE(model.toR(), std::string("data.frame(width = contNormal.scale, `some odd name!` = contBinom.scale)"));
+
+	//Roundtrip: the names survive toString/fromJson as a parallel array (children untouched).
+	ScriptConstructorModel reloaded;
+	reloaded.setMode(ScriptConstructorMode::ComputedDataSet);
+	reloaded.fromJson(model.toString());
+	QCOMPARE(reloaded.toR(), std::string("data.frame(width = contNormal.scale, `some odd name!` = contBinom.scale)"));
+
+	//Clearing a label makes the slot positional again.
+	model.setRowFunctionChildLabel(dataFrame, 0, "");
+	QCOMPARE(model.toR(), std::string("data.frame(contNormal.scale, `some odd name!` = contBinom.scale)"));
+}
+
+void TestAll::testDatasetRecipeRCode()
+{
+	// The recipe generators emit base-R only (tidyr/dplyr live in module libraries that are not
+	// guaranteed on the engine's search path), rename every constructed frame to literal names
+	// immediately (so reshape/merge string arguments never touch the encoded-token namespace),
+	// and must pass the R function whitelist.
+	auto columnRef = [](const std::string & name, const std::string & stamp = "", const std::string & filterStamp = "")
+	{
+		Json::Value ref;
+		ref["columnName"]		= name;
+		if(!stamp.empty())		ref["dataSetTitle"]	= stamp;
+		if(!filterStamp.empty())ref["filterName"]	= filterStamp;
+		return ref;
+	};
+
+	// --- long to wide: two condition columns are pasted into a combined timevar ---
+	Json::Value longParams;
+	longParams["idColumns"]			= Json::Value(Json::arrayValue);
+	longParams["idColumns"].append(columnRef("subNr"));
+	longParams["conditionColumns"]	= Json::Value(Json::arrayValue);
+	longParams["conditionColumns"].append(columnRef("cond"));
+	longParams["conditionColumns"].append(columnRef("direction"));
+	longParams["measureColumns"]	= Json::Value(Json::arrayValue);
+	longParams["measureColumns"].append(columnRef("reacTime"));
+
+	const std::string longCode = DataSetRecipes::longToWideRCode(longParams);
+	QCOMPARE(longCode,
+		"dfr <- data.frame(subNr, cond, direction, reacTime)\n"
+		"names(dfr) <- c(\"subNr\", \"cond\", \"direction\", \"reacTime\")\n"
+		"dfr[[\".__condition__\"]] <- paste(dfr[[\"cond\"]], dfr[[\"direction\"]], sep = \"_\")\n"
+		"out <- reshape(dfr[, c(\"subNr\", \".__condition__\", \"reacTime\")], direction = \"wide\", idvar = c(\"subNr\"), timevar = \".__condition__\", v.names = c(\"reacTime\"))\n"
+		"out\n");
+	R_FunctionWhiteList::scriptIsSafe(longCode);
+
+	// the preview renames ride on the generated names, order-independently
+	Json::Value renamedParams = longParams;
+	renamedParams["renames"]["reacTime.control_up"] = "myWide";
+	const std::string renamedCode = DataSetRecipes::longToWideRCode(renamedParams);
+	QVERIFY(renamedCode.find("names(out)[names(out) == \"reacTime.control_up\"] <- \"myWide\"\n") != std::string::npos);
+	R_FunctionWhiteList::scriptIsSafe(renamedCode);
+
+	// a single condition column is the timevar itself (no combined column)
+	Json::Value singleCondition = longParams;
+	singleCondition["conditionColumns"] = Json::Value(Json::arrayValue);
+	singleCondition["conditionColumns"].append(columnRef("cond"));
+	const std::string singleCode = DataSetRecipes::longToWideRCode(singleCondition);
+	QVERIFY(singleCode.find("timevar = \"cond\"") != std::string::npos);
+	QVERIFY(singleCode.find(".__condition__") == std::string::npos);
+	R_FunctionWhiteList::scriptIsSafe(singleCode);
+
+	// --- wide to long: groups share the levels; varying is in v.names-major order ---
+	Json::Value wideParams;
+	wideParams["idColumns"] = Json::Value(Json::arrayValue);
+	wideParams["idColumns"].append(columnRef("subNr"));
+	wideParams["measureGroups"] = Json::Value(Json::arrayValue);
+	Json::Value group1;
+	group1["valueColumnName"] = "RT";
+	group1["measureColumns"] = Json::Value(Json::arrayValue);
+	group1["measureColumns"].append(columnRef("RT_pre"));
+	group1["measureColumns"].append(columnRef("RT_post"));
+	wideParams["measureGroups"].append(group1);
+	Json::Value group2;
+	group2["valueColumnName"] = "PC";
+	group2["measureColumns"] = Json::Value(Json::arrayValue);
+	group2["measureColumns"].append(columnRef("PC_pre"));
+	group2["measureColumns"].append(columnRef("PC_post"));
+	wideParams["measureGroups"].append(group2);
+	wideParams["levels"] = Json::Value(Json::arrayValue);
+	wideParams["levels"].append("pre");
+	wideParams["levels"].append("post");
+	wideParams["keyColumnName"] = "condition";
+
+	const std::string wideCode = DataSetRecipes::wideToLongRCode(wideParams);
+	QCOMPARE(wideCode,
+		"dfr <- data.frame(subNr, RT_pre, RT_post, PC_pre, PC_post)\n"
+		"names(dfr) <- c(\"subNr\", \"RT_pre\", \"RT_post\", \"PC_pre\", \"PC_post\")\n"
+		"out <- reshape(dfr, direction = \"long\", idvar = c(\"subNr\"), varying = c(\"RT_pre\", \"RT_post\", \"PC_pre\", \"PC_post\"), v.names = c(\"RT\", \"PC\"), times = c(\"pre\", \"post\"), timevar = \"condition\")\n"
+		"out\n");
+	R_FunctionWhiteList::scriptIsSafe(wideCode);
+
+	// --- merge: the primary input is bare, foreign inputs are stamped qualified refs ---
+	Json::Value mergeParams;
+	mergeParams["inputs"] = Json::Value(Json::arrayValue);
+	Json::Value input1;
+	input1["keyColumns"] = Json::Value(Json::arrayValue);
+	input1["keyColumns"].append(columnRef("id"));
+	input1["columns"] = Json::Value(Json::arrayValue);
+	input1["columns"].append(columnRef("name"));
+	mergeParams["inputs"].append(input1);
+	Json::Value input2;
+	input2["keyColumns"] = Json::Value(Json::arrayValue);
+	input2["keyColumns"].append(columnRef("id", "Gamma", "MyFilter"));
+	input2["columns"] = Json::Value(Json::arrayValue);
+	input2["columns"].append(columnRef("score", "Gamma", "MyFilter"));
+	mergeParams["inputs"].append(input2);
+	mergeParams["joins"] = Json::Value(Json::arrayValue);
+	Json::Value join;
+	join["type"] = "left";
+	mergeParams["joins"].append(join);
+
+	const std::string mergeCode = DataSetRecipes::mergeRCode(mergeParams);
+	QVERIFY(mergeCode.find("in1 <- data.frame(id, name)\n") != std::string::npos);
+	QVERIFY(mergeCode.find("in2 <- data.frame(") != std::string::npos);
+	QVERIFY(mergeCode.find("\"Gamma\".\"MyFilter\".") != std::string::npos);	//the qualified surface form
+	QVERIFY(mergeCode.find("names(in2) <- c(\"id\", \"score\")") != std::string::npos);
+	QVERIFY(mergeCode.find("out <- merge(in1, in2, c(\"id\"), all.x = TRUE, all.y = FALSE)\n") != std::string::npos);
+	R_FunctionWhiteList::scriptIsSafe(mergeCode);
+
+	// --- validation: incomplete params fail with a ready-to-show message ---
+	QVERIFY_EXCEPTION_THROWN(DataSetRecipes::longToWideRCode(Json::Value(Json::objectValue)), std::runtime_error);
+
+	Json::Value wideMismatch = wideParams;
+	wideMismatch["measureGroups"][1]["measureColumns"] = Json::Value(Json::arrayValue);
+	wideMismatch["measureGroups"][1]["measureColumns"].append(columnRef("PC_only"));
+	QVERIFY_EXCEPTION_THROWN(DataSetRecipes::wideToLongRCode(wideMismatch), std::runtime_error);
+}
+
 void TestAll::testScriptConstructorRobustJson()
 {
 	QVERIFY(_newPkgWithDataSet());
@@ -8322,6 +8634,26 @@ void TestAll::testScriptConstructorFunctionPalette()
 	columnPalette.sort();
 	QCOMPARE(paletteNames(ScriptConstructorMode::ComputedColumn),	columnPalette);
 	QCOMPARE(paletteNames(ScriptConstructorMode::ComputedDataSet),	columnPalette);
+
+	// The row functions offered per mode: the row* functions everywhere, but data.frame
+	// (the dataset builder) only in ComputedDataSet mode.
+	auto rowPaletteNames = [](ScriptConstructorMode mode)
+	{
+		QStringList names;
+		for(const ScriptFunctionDef & def : ScriptConstructorRegistry::instance().rowFunctionsForMode(mode))
+			names << tq(def.name);
+		names.sort();
+		return names;
+	};
+
+	QStringList rowPalette = { "rowMean", "rowSum", "rowSD", "rowVariance", "rowMedian", "rowMin", "rowMax" };
+	rowPalette.sort();
+	QCOMPARE(rowPaletteNames(ScriptConstructorMode::Filter),			rowPalette);
+	QCOMPARE(rowPaletteNames(ScriptConstructorMode::ComputedColumn),	rowPalette);
+
+	rowPalette << "data.frame";
+	rowPalette.sort();
+	QCOMPARE(rowPaletteNames(ScriptConstructorMode::ComputedDataSet),	rowPalette);
 }
 
 void TestAll::testScriptConstructorNumberLiteralText()

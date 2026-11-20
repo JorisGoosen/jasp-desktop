@@ -127,6 +127,7 @@ const std::set<std::string> R_FunctionWhiteList::functionWhiteList {
 	"na.omit",
 	"nchar",
 	"ncol",
+	"names",
 	"nlm",
 	"nls",
 	"nrow",

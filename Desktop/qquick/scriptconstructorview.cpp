@@ -176,6 +176,19 @@ void ScriptConstructorView::setContextFilterId(int id)
 		schedulePaletteRebuild();
 }
 
+void ScriptConstructorView::setBareColumnsFromContext(bool v)
+{
+	if(v == _bareColumnsFromContext) return;
+
+	_bareColumnsFromContext = v;
+	emit bareColumnsFromContextChanged();
+
+	//It decides both palette sections (bare prototypes from the catalog's isBare entries
+	//instead of the bound columns model), so the palette must rebuild with it.
+	if(_chromeBuilt)
+		schedulePaletteRebuild();
+}
+
 void ScriptConstructorView::setColumnsModel(QAbstractItemModel * m)
 {
 	if(m == _columnsModel) return;
@@ -1039,7 +1052,7 @@ void ScriptConstructorView::buildFunctionPalette()
 		maxW = std::max(maxW, item->preferredWidth());
 	}
 
-	for(const ScriptFunctionDef & def : ScriptConstructorRegistry::instance().rowFunctions())
+	for(const ScriptFunctionDef & def : ScriptConstructorRegistry::instance().rowFunctionsForMode(_model.mode()))
 	{
 		ScriptNodeItem * item = addPrototypeItem(new ScriptNodeRowFunction(def.name), content);
 		item->setX(spacing());
@@ -1072,8 +1085,13 @@ void ScriptConstructorView::buildColumnPalette()
 	_clearPaletteChildren(content);
 
 	// Columns come from the bound model, falling back to the ColumnsModel singleton.
-	QAbstractItemModel * model = _columnsModel ? _columnsModel : ColumnsModel::singleton();
-	if(!model)
+	// When bareColumnsFromContext is set (the ComputedDataSet constructor), the bare
+	// prototypes are the CONTEXT dataset's columns instead - they arrive as isBare
+	// entries of the picker catalog below. The bound model is the shown OUTPUT
+	// dataset there, whose columns the constructor's code cannot reference at all
+	// (the run reads the input slice only).
+	QAbstractItemModel * model = _bareColumnsFromContext ? nullptr : (_columnsModel ? _columnsModel : ColumnsModel::singleton());
+	if(!model && !_bareColumnsFromContext)
 		return;
 
 	// One very long column name must not widen the whole palette: cap it at the theme's
@@ -1125,15 +1143,24 @@ void ScriptConstructorView::buildColumnPalette()
 		{
 			const QVariantMap entry = entryVar.toMap();
 
-			if(entry.value("isBare", false).toBool())
-				continue;	//the context's own namespace: already listed above
+			//The context's own namespace: already listed above (as plain prototypes) -
+			//unless bareColumnsFromContext, where these isBare entries ARE the bare
+			//section (the context dataset's columns, rendered bare).
+			if(entry.value("isBare", false).toBool() && !_bareColumnsFromContext)
+				continue;
 
 			if(_contextFilterId < 0 && entry["dataSetId"].toInt() == shownDataSetId)
 				continue;	//no context: the shown dataset's columns are the plain section's
 
 			auto * proto = new ScriptNodeColumn(fq(entry["columnName"].toString()));
-			proto->setDataSetName(fq(entry["dataSetTitle"].toString()));
-			proto->setFilterName(fq(entry["filterName"].toString()));
+
+			//Stamp the source slice only on outward refs: a bare entry (the context's own
+			//namespace) must emit its plain name, so it stays unstamped.
+			if(!entry.value("isBare", false).toBool())
+			{
+				proto->setDataSetName(fq(entry["dataSetTitle"].toString()));
+				proto->setFilterName(fq(entry["filterName"].toString()));
+			}
 
 			//The source column's type: the own-dataset type provider cannot answer for
 			//another dataset, so it rides on the node (and with it the type segment of the

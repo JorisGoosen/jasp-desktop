@@ -10,10 +10,12 @@ Rectangle
 
 	property int leftHandSpace: 0 //Used to allow splithandler to move out of the screen on the left a bit.
 
-	// FilterWindow and VariablesWindow are mutually exclusive: opening one closes the other
-	// through its usual apply/discard route. The confirm dialogs are modal (blocking), so the
-	// outcome is known as soon as requestClose() returns: if closing one was cancelled we also
-	// abort the open of the other we just triggered, so the two are never both visible.
+	// FilterWindow, VariablesWindow and DataSetWindow are mutually exclusive: opening one
+	// closes the others through their usual close route. The confirm dialogs are modal
+	// (blocking), so the outcome is known as soon as requestClose() returns: if closing one
+	// was cancelled we also abort the open of the window we just triggered, so they are never
+	// both visible. DataSetWindow closes plainly (it is apply-driven, nothing to save), so
+	// opening Filter/Variables only closes it - it can never cancel them.
 	Connections
 	{
 		target: filterModel
@@ -21,6 +23,7 @@ Rectangle
 		{
 			if(!filterModel.filterVisible)
 				return
+			mainWindow.dataSetWindowVisible = false	// plain close, cannot be cancelled
 			if(columnModel.visible && variablesWindow && !variablesWindow.requestClose())
 				filterModel.filterVisible = false	// the user cancelled, so abort opening the FilterWindow
 		}
@@ -33,11 +36,35 @@ Rectangle
 		{
 			if(!columnModel.visible)
 				return
+			mainWindow.dataSetWindowVisible = false	// plain close, cannot be cancelled
 			if(filterModel.filterVisible && filterLoader.item)
 			{
 				filterLoader.item.requestClose()
 				if(filterModel.filterVisible)			// still open => the user cancelled
 					columnModel.visible = false			// so abort opening the VariablesWindow
+			}
+		}
+	}
+
+	Connections
+	{
+		target: mainWindow
+		function onDataSetWindowVisibleChanged()
+		{
+			if(!mainWindow.dataSetWindowVisible)
+				return
+			// DataSetWindow itself closes plainly; only a cancelled close of one of the
+			// other two can abort opening it.
+			if(columnModel.visible && variablesWindow && !variablesWindow.requestClose())
+			{
+				mainWindow.dataSetWindowVisible = false	// the user cancelled, so abort opening the DataSetWindow
+				return
+			}
+			if(filterModel.filterVisible && filterLoader.item)
+			{
+				filterLoader.item.requestClose()
+				if(filterModel.filterVisible)			// still open => the user cancelled
+					mainWindow.dataSetWindowVisible = false
 			}
 		}
 	}
@@ -70,6 +97,29 @@ Rectangle
 				id:							filterWindow
 				objectName:					"filterWindow"
 	
+			}
+		}
+
+		Loader
+		{
+			id:							dataSetLoader
+			SplitView.minimumHeight:	preferencesModel.uiScale * 200
+			SplitView.preferredHeight:	Screen.desktopAvailableHeight / 3
+			SplitView.maximumHeight:	splitViewData.height
+			
+			sourceComponent:			dataSetComponent
+			active:						mainWindow.dataSetWindowVisible
+			visible:					mainWindow.dataSetWindowVisible
+		}
+		
+		Component
+		{
+			id:	dataSetComponent
+			
+			DataSetWindow
+			{
+				id:							dataSetWindow
+				objectName:					"dataSetWindow"
 			}
 		}
 
