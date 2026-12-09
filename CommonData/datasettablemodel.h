@@ -67,7 +67,7 @@ public:
 			void			setActiveFilter(Filter * filter);				///< Read/write the row sort (and the shown rows) through this filter instead of shownFilter(); nullptr = follow shownFilter() again. Must belong to the source dataset.
 			Filter	*		activeFilter()							const;
 
-	static	intvec			sortedDeliveryRows(DataSet * dataSet, Filter * filter);	///< The raw row indices of dataSet as filter shows them, in the order the view sorts them (empty when the filter has no sort): what the data view shows is what R gets delivered
+	static	intvec			sortedDeliveryRows(DataSet * dataSet, Filter * filter);	///< The raw row indices of dataSet as filter shows them, in the order the view sorts them (empty when the filter has no sort). View order only: R always gets the raw row order, see Filter::setSort
 
 				DataSet *	dataSetSourceModel() const { return qobject_cast<DataSet*>(sourceModel()); }
 	
@@ -132,7 +132,7 @@ private:
 	bool					_rowSortQueued			= false;
 
 	//Per-sort comparison keys, indexed by source row and rebuilt inside sort() runs; the per-type
-	//comparison itself lives in RowSorter so the delivery to R can use the exact same ordering.
+	//comparison itself lives in RowSorter.
 	mutable int				_sortCacheColumn		= -1;
 	mutable RowSorter		_rowSorter;
 

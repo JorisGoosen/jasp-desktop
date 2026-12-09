@@ -26,9 +26,8 @@
 class Column;
 
 ///
-/// The one per-column-type row comparison that both the live view sort (DataSetTableModel::lessThan)
-/// and the sorted delivery to R must go through, so a filter's sort shows and delivers exactly the
-/// same order.
+/// The per-column-type row comparison behind the live view sort (DataSetTableModel::lessThan).
+/// The sort is view state only: R always gets the rows in raw order (see Filter::setSort).
 ///
 /// scale	: numerically on the double values (empties come out of dataAsRDoubles as NaN)
 /// ordinal	: on the label index (the user-ordered level list), not alphabetically

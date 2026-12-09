@@ -441,9 +441,11 @@ void Filter::setConstructorR(const std::string &constructorR)
 }
 
 //The row sort is part of the "a filter is a dataset view" state: it decides in which order the
-//rows this filter selects are shown in the data view AND delivered to R. So besides writing the
-//db the setter must invalidate the filter (analyses reading through it have to re-run to see the
-//new order) and tell the view to re-apply (sortChanged).
+//rows this filter selects are shown in the data view. It is NOT applied to what R gets delivered:
+//analyses that save columns hand their vector back positionally (Column::overwriteDataAndType
+//writes it over the filter mask in raw row order), so a sorted delivery would put those values on
+//the wrong rows. The filter results and the delivered data are therefore untouched by a sort: no
+//invalidation, no analysis refresh. The revision still goes up so the change marks the file modified.
 void Filter::setSort(const std::string & sortColumn, bool sortAscending)
 {
 	bool	wasChange		= _sortColumn != sortColumn || _sortAscending != sortAscending;
@@ -462,13 +464,7 @@ void Filter::setSort(const std::string & sortColumn, bool sortAscending)
 		db().transactionWriteEnd();
 	}
 
-	setInvalidated(true);
 	emit sortChanged();
-
-	//A sort-only change leaves the filter results identical, so the re-run triggered by the
-	//invalidation would not refresh the analyses by itself (DataSet::filterByNameDone only refreshes
-	//when the values changed): announce the reorder directly.
-	emit refreshAllAnalyses(this);
 }
 
 void Filter::setSortQ(const QString & sortColumn, bool sortAscending)
