@@ -194,8 +194,8 @@ void DatabaseInterface::_upgradeDBStatements(Version originalVersion)
 	if(!tableHasColumn("Columns", "displayWidth"))
 		runStatements("ALTER TABLE Columns ADD COLUMN displayWidth INT NULL;");
 
-	//The per-filter row sort (the order the rows of a filtered dataset view are shown in and
-	//delivered to R in) is presentation state too, so just like the displayWidth above it is added
+	//The per-filter row sort (the order the rows of a filtered dataset view are shown in; R always
+	//gets the raw row order) is presentation state too, so just like the displayWidth above it is added
 	//purely on an existence check and not tied to a version. NULL = no sort.
 	if(!tableHasColumn("Filters", "sortColumn"))
 		runStatements("ALTER TABLE Filters ADD COLUMN sortColumn		TEXT NULL;");

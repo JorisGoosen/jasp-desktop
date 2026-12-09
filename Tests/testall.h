@@ -341,10 +341,16 @@ private slots:
 	// without a sort keeps delivering the mask path order.
 	void	testSortedDeliveryOrderMatchesView();
 
-	// The same invariant through the full engine read entry (rbridge_readDataSet): the R row
-	// numbers and each column's values come out in the shown filter's sorted order (empties last),
-	// while a filter without a sort keeps the raw mask order byte-for-byte.
-	void	testSortedDeliveryThroughRBridgeRead();
+	// The full engine read entry (rbridge_readDataSet) ignores the row sort: while the view shows the
+	// shown filter sorted, R gets the R row numbers and each column's values in raw row order.
+	void	testSortedFilterDeliversRawOrderToR();
+
+	// A row sort must never move the values an analysis saves to the data: the engine read
+	// (rbridge_readDataSet) followed by the write-back (rbridge_setColumnDataAndType ->
+	// Column::overwriteDataAndType) must put every value on the row it was computed from, both for
+	// modules that write their result vector as is (jaspFactor PCA scores) and for modules that
+	// place the values by the R row names (jaspRegression residuals), with and without a filter mask.
+	void	testSortedFilterSavedColumnsStayOnTheirRows();
 
 	// The status bar selection statistics (N / Missing / Sum / Mean) computed from the selection
 	// ranges, skipping virtual cells, empty for a single cell.

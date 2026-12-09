@@ -128,8 +128,8 @@ void DataSetTableModel::_connectActiveFilter()
 
 void DataSetTableModel::onActiveFilterSortChanged()
 {
-	//synchronous on purpose: whoever changed the sort wants the rows to move right away (the
-	//delivery path to R counts on this to extract the final order right after applying it)
+	//synchronous on purpose: whoever changed the sort wants the rows to move right away (and
+	//sortedDeliveryRows reads the final order right after applying it)
 	emit rowSortChanged();
 	applyRowSort();
 }

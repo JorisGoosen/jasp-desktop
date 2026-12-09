@@ -6679,13 +6679,13 @@ void TestAll::testSortedDeliveryOrderMatchesView()
 	QTRY_COMPARE(viewRawRows(), (QList<int>{ 0, 1, 3, 4 }));	//and the view falls back to the mask order too
 }
 
-void TestAll::testSortedDeliveryThroughRBridgeRead()
+void TestAll::testSortedFilterDeliversRawOrderToR()
 {
 	QVERIFY(_newPkgWithDataSet());
 
-	//The full engine read path: rbridge_readDataSet must deliver the rows of the shown filter in
-	//the order the data view shows them - the R row numbers and every column's values aligned,
-	//empties last - while a filter without a sort keeps the raw mask order.
+	//The full engine read path: a filter's row sort only orders the data VIEW. rbridge_readDataSet
+	//keeps delivering the shown filter's rows in raw order - R row numbers and every column's values -
+	//because analyses hand saved columns back positionally (see testSortedFilterSavedColumnsStayOnTheirRows).
 	QTemporaryDir tempDir;
 	QVERIFY(tempDir.isValid());
 
@@ -6741,60 +6741,190 @@ void TestAll::testSortedDeliveryThroughRBridgeRead()
 	QVERIFY(read);
 	QCOMPARE(read[3].nbRows, size_t(6));	//the extra slot carries the R row numbers
 
-	//The R row numbers are the raw rows in delivery order (1-based), exactly the view order
+	//The view IS sorted (1,2,3,4,5 then the empty row last)...
 	{
-		QList<int> rowNumbers, viewOrder;
-		for(size_t r = 0; r < read[3].nbRows; r++)
-			rowNumbers << read[3].ints[r];
+		QList<int> viewOrder;
 		for(int r = 0; r < view.rowCount(); r++)
 			viewOrder << view.mapToSource(view.index(r, 0)).row() + 1;
 
-		QCOMPARE(rowNumbers, (QList<int>{ 2, 4, 1, 6, 5, 3 }));	//1,2,3,4,5 then the empty row last
-		QCOMPARE(rowNumbers, viewOrder);
+		QCOMPARE(viewOrder, (QList<int>{ 2, 4, 1, 6, 5, 3 }));
 	}
 
-	//Scale: the values follow the same order, NaN for the empty value (which is last)
-	QVERIFY(std::isnan(read[0].doubles[5]));
-	for(int k = 0; k < 5; k++)
-		QVERIFY2(read[0].doubles[k] == k + 1, qPrintable(QString("delivered double %1 is %2").arg(k).arg(read[0].doubles[k])));
-
-	//Nominal/ordinal: the level indices follow the same order and resolve to the view's labels
-	auto labelOf = [](const RBridgeColumn & col, int deliveredRow)
-	{
-		const int level = col.ints[deliveredRow];
-		return level == EmptyValues::missingValueInteger ? QString() : QString(col.labels[level - 1]);	//R levels are 1-based
-	};
-
-	QStringList nomDelivered, ordDelivered, nomView, ordView;
-	for(int k = 0; k < 6; k++)
-	{
-		nomDelivered << labelOf(read[1], k);
-		ordDelivered << labelOf(read[2], k);
-		nomView << view.data(view.index(k, 1), int(dataPkgRoles::value)).toString();
-		ordView << view.data(view.index(k, 2), int(dataPkgRoles::value)).toString();
-	}
-	QCOMPARE(nomDelivered, nomView);
-	QCOMPARE(ordDelivered, ordView);
-
-	//And a filter without a sort keeps the raw mask order: the unsorted path is untouched
-	freeRBridgeColumns();
-	defaultFilter->setSortQ("", true);
-	read = rbridge_readDataSet(colHeaders, 3, true);
-	QVERIFY(read);
-
+	//...but R gets the raw rows (1-based row numbers), with the values in that same raw order
+	auto checkRawOrder = [&](RBridgeColumn * read)
 	{
 		QList<int> rowNumbers;
 		for(size_t r = 0; r < read[3].nbRows; r++)
 			rowNumbers << read[3].ints[r];
-
 		QCOMPARE(rowNumbers, (QList<int>{ 1, 2, 3, 4, 5, 6 }));
-		QVERIFY(std::isnan(read[0].doubles[2]));	//raw row 3 (1-based) holds the empty num
-	}
+
+		const doublevec rawNum = { 3, 1, NAN, 2, 5, 4 };
+		for(int k = 0; k < 6; k++)
+			QVERIFY2(std::isnan(rawNum[k]) ? std::isnan(read[0].doubles[k]) : read[0].doubles[k] == rawNum[k],
+					 qPrintable(QString("delivered double %1 is %2").arg(k).arg(read[0].doubles[k])));
+
+		auto labelOf = [](const RBridgeColumn & col, int deliveredRow)
+		{
+			const int level = col.ints[deliveredRow];
+			return level == EmptyValues::missingValueInteger ? QString() : QString(col.labels[level - 1]);	//R levels are 1-based
+		};
+
+		QStringList nomDelivered, ordDelivered;
+		for(int k = 0; k < 6; k++)
+		{
+			nomDelivered << labelOf(read[1], k);
+			ordDelivered << labelOf(read[2], k);
+		}
+		QCOMPARE(nomDelivered, (QStringList{ "pear", "apple", "banana", "apple", "", "cherry" }));
+		QCOMPARE(ordDelivered, (QStringList{ "low", "high", "mid", "low", "high", "mid" }));
+	};
+
+	checkRawOrder(read);
+
+	//And removing the sort changes nothing for R
+	freeRBridgeColumns();
+	defaultFilter->setSortQ("", true);
+	read = rbridge_readDataSet(colHeaders, 3, true);
+	QVERIFY(read);
+	checkRawOrder(read);
 
 	for(int c = 0; c < 3; c++)
 		free(colHeaders[c].name);
 
 	freeRBridgeColumns();
+	rbridge_setDataBridge(nullptr);
+}
+
+void TestAll::testSortedFilterSavedColumnsStayOnTheirRows()
+{
+	QVERIFY(_newPkgWithDataSet());
+
+	//An analysis that saves a column (createJaspColumn()$setScale) hands its R vector back through
+	//rbridge_setColumnDataAndType, and Column::overwriteDataAndType writes it positionally over the
+	//filter mask, in raw row order. Modules produce that vector in one of two ways:
+	// - as is, in the order R got the rows: jaspFactor PCA, setScale(scores[, ii])
+	// - placed by the R row names (the raw row numbers): jaspRegression residuals,
+	//   res <- rep(NA, nrow(dataset)); res[as.numeric(rownames(model$model))] <- residuals(model)
+	//Both must land every value on the row it was computed from, whatever row sort the filter carries:
+	//the sort is view state and must never move saved values onto other rows.
+	QTemporaryDir tempDir;
+	QVERIFY(tempDir.isValid());
+
+	const QString csvPath = tempDir.filePath("sortedwriteback.csv");
+	{
+		QFile csvFile(csvPath);
+		QVERIFY(csvFile.open(QIODevice::WriteOnly | QIODevice::Text));
+		csvFile.write("num,saved\n"
+					  "3,0\n"
+					  "1,0\n"
+					  ",0\n"
+					  "2,0\n"
+					  "5,0\n"
+					  "4,0\n");
+	}
+
+	CSVImporter importer;
+	DataSet * dataSet = _pkg->workspace()->createDataSet();
+	QVERIFY(dataSet);
+	importer.loadDataSet(fq(csvPath), dataSet, [](int){});
+
+	Column * colNum		= dataSet->column(dataSet->getColumnIndex("num")),
+		   * colSaved	= dataSet->column(dataSet->getColumnIndex("saved"));
+	QVERIFY(colNum && colSaved);
+	colNum	->setType(columnType::scale);
+	colSaved->setType(columnType::scale);
+
+	const doublevec rawNum = { 3, 1, NAN, 2, 5, 4 };
+	const size_t	rows   = rawNum.size();
+
+	Filter * defaultFilter = dataSet->defaultFilter();
+	QVERIFY(defaultFilter);
+	defaultFilter->setFilterVector(boolvec(rows, true));
+	defaultFilter->setSortQ("num", false);				//descending: a sorted delivery would differ from the raw order
+	_pkg->workspace()->setShownDataSet(dataSet);		//the engine reads through the shown dataset's SHOWN filter
+	dataSet->showFilter(defaultFilter);
+
+	DataBridge bridge(ProcessInfo::currentPID());
+	rbridge_setDataBridge(&bridge);
+
+	auto valueString = [](double value) { return std::isnan(value) ? std::string() : QString::number(value, 'g', 17).toStdString(); };
+
+	//One analysis run: read "num" like jaspBase does, compute 10 * num per row R got, save it into
+	//"saved" the way the module would. Answers an empty string when every row got its own value back.
+	auto runAnalysis = [&](const boolvec & mask, bool placeByRowNames) -> QString
+	{
+		defaultFilter->setFilterVector(mask);
+
+		RBridgeColumnType header[1];
+		header[0].name = strdup("num");
+		header[0].type = int(columnType::scale);
+
+		RBridgeColumn * read = rbridge_readDataSet(header, 1, true);
+		free(header[0].name);
+
+		if(!read)
+			return "rbridge_readDataSet returned nothing";
+
+		const size_t		delivered = read[1].nbRows;	//the extra slot carries the R row numbers
+		stringvec			result;
+
+		if(!placeByRowNames)
+			for(size_t k = 0; k < delivered; k++)
+				result.push_back(valueString(10 * read[0].doubles[k]));
+		else
+		{
+			result.assign(delivered, "");				//rep(NA, nrow(dataset))
+			for(size_t k = 0; k < delivered; k++)
+			{
+				const size_t at = size_t(read[1].ints[k] - 1);	//res[as.numeric(rownames(dataset))] <- ...
+				if(at >= result.size())
+					result.resize(at + 1, "");
+				result[at] = valueString(10 * read[0].doubles[k]);
+			}
+		}
+
+		freeRBridgeColumns();
+
+		std::vector<const char *> resultPtrs;
+		for(const std::string & value : result)
+			resultPtrs.push_back(value.c_str());
+
+		rbridge_setColumnDataAndType("saved", resultPtrs.data(), resultPtrs.size(), int(columnType::scale), false);
+
+		const doublevec saved = colSaved->dataAsRDoubles(boolvec());	//empties come out as NaN (dbls() is empty for a label-backed column)
+		if(saved.size() != rows)
+			return QString("'saved' holds %1 rows instead of %2").arg(saved.size()).arg(rows);
+
+		QStringList wrongRows;
+		for(size_t row = 0; row < rows; row++)
+		{
+			const double	expected	= mask[row] ? 10 * rawNum[row] : NAN,
+							actual		= saved[row];
+
+			if(std::isnan(expected) != std::isnan(actual) || (!std::isnan(expected) && expected != actual))
+				wrongRows << QString("row %1 (num %2): expected %3, got %4").arg(row + 1).arg(rawNum[row]).arg(expected).arg(actual);
+		}
+
+		return wrongRows.join("; ");
+	};
+
+	const boolvec allRows		= boolvec(rows, true),
+				  withoutRow4	= { true, true, true, false, true, true };
+
+	QString wrong;
+
+	wrong = runAnalysis(allRows,		false);
+	QVERIFY2(wrong.isEmpty(), qPrintable("PCA-style save (vector as is), no filter: " + wrong));
+
+	wrong = runAnalysis(withoutRow4,	false);
+	QVERIFY2(wrong.isEmpty(), qPrintable("PCA-style save (vector as is), row 4 filtered out: " + wrong));
+
+	wrong = runAnalysis(allRows,		true);
+	QVERIFY2(wrong.isEmpty(), qPrintable("Regression-style save (placed by row names), no filter: " + wrong));
+
+	//(Placing by row names under a filter mask is broken independently of any sort - the vector is
+	//sized to the filtered row count but indexed with raw row numbers - so that case is left out here.)
+
 	rbridge_setDataBridge(nullptr);
 }
 
