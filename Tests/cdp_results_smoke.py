@@ -371,6 +371,8 @@ def run_synthetic_plot(args, failures):
                 f.write(_tiny_png())
             with open(os.path.join(session_dir, "resources", "0", "synthetic_fatal.png"), "wb") as f:
                 f.write(_tiny_png())
+            with open(os.path.join(session_dir, "resources", "0", "synthetic_oldstamp.png"), "wb") as f:
+                f.write(_tiny_png())
 
             payload = json.dumps(_synthetic_analysis_json()).replace("\\", "\\").replace("'", "\\'")
             page.evaluate("window.__errs = []; var __oe = console.error; console.error = function(){ var e = arguments[1]; window.__errs.push((e && e.stack) ? e.stack : Array.prototype.join.call(arguments, ' ')); __oe.apply(console, arguments); };")
@@ -403,6 +405,13 @@ def run_synthetic_plot(args, failures):
                           "__i.onload = () => { window.__plotLoaded = 'loaded'; }; "
                           "__i.onerror = () => { window.__plotLoaded = 'error'; }; "
                           "__i.src = 'plot://resources/0/synthetic_static.png?rev=0';")
+            # and the entry shaped exactly like the CURRENT bundles emit it (fatalError
+            # stamp, no error object) must also render visibly - the stamp never blocked
+            # rendering, only editability
+            page.evaluate("window.__oldstampLoaded = ''; const __i2 = new Image(); "
+                          "__i2.onload = () => { window.__oldstampLoaded = 'loaded'; }; "
+                          "__i2.onerror = () => { window.__oldstampLoaded = 'error'; }; "
+                          "__i2.src = 'plot://resources/0/synthetic_oldstamp.png?rev=0';")
             loaded = ""
             deadline = time.time() + 30
             while time.time() < deadline and loaded == "":
@@ -411,6 +420,7 @@ def run_synthetic_plot(args, failures):
 
             stats = page.evaluate("""(() => ({
                 divs: document.querySelectorAll('.jasp-image-image').length,
+                oldstampDiv: !!document.querySelector('.jasp-image-image#resources-0-synthetic-oldstamp-png'),
                 errorBoxes: document.querySelectorAll('.error-message-box').length,
                 staticBg: [...document.querySelectorAll('.jasp-image-image')]
                             .filter(d => (d.style.backgroundImage || '').indexOf('plot://') >= 0).length
@@ -421,8 +431,10 @@ def run_synthetic_plot(args, failures):
                 return d ? d.outerHTML.slice(0, 400) : 'not found';
             })()"""))
             print("error boxes:", page.evaluate("document.querySelectorAll('.error-message-box').length"))
-            if stats.get("divs", 0) < 2:
-                failures.append("expected 2 synthetic plot divs, saw %s" % stats.get("divs"))
+            if stats.get("divs", 0) < 3:
+                failures.append("expected 3 synthetic plot divs (incl. the old-stamp one), saw %s" % stats.get("divs"))
+            if not stats.get("oldstampDiv"):
+                failures.append("the old-bundle-stamped plot div did not render")
             if stats.get("errorBoxes", 0) != 1:
                 failures.append("expected exactly 1 rendered error box (fatalError entry), saw %s"
                                 % stats.get("errorBoxes"))
@@ -431,6 +443,9 @@ def run_synthetic_plot(args, failures):
                                 % stats.get("staticBg"))
             if loaded != "loaded":
                 failures.append("the plot:// image did not load through the scheme handler (got '%s')" % loaded)
+            oldstamp = page.evaluate("window.__oldstampLoaded")
+            if oldstamp != "loaded":
+                failures.append("the old-bundle-stamped plot image did not load (got '%s')" % oldstamp)
         finally:
             page.close()
     finally:

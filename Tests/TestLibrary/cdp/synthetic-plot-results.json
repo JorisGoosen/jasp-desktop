@@ -17,6 +17,12 @@
      "name": "synthetic_fatal",
      "title": "Synthetic fatal",
      "type": "image"
+    },
+    {
+     "info": "",
+     "name": "synthetic_oldstamp",
+     "title": "Synthetic old-stamp",
+     "type": "image"
     }
    ]
   }
@@ -204,6 +210,96 @@
      "errorType": "fatalError"
     },
     "editStatus": "fatalError"
+   },
+   "synthetic_oldstamp": {
+    "aspectRatio": 0,
+    "convertible": true,
+    "data": "resources/0/synthetic_oldstamp.png",
+    "editOptions": {
+     "error": "success",
+     "xAxis": {
+      "settings": {
+       "breaks": [
+        0,
+        20,
+        40,
+        60,
+        80,
+        100
+       ],
+       "breaksType": "range",
+       "expand": [
+        0.05,
+        0,
+        0.05,
+        0
+       ],
+       "labels": [
+        0,
+        20,
+        40,
+        60,
+        80,
+        100
+       ],
+       "limits": [
+        0,
+        100
+       ],
+       "limitsType": "breaks",
+       "range": [
+        0,
+        100,
+        20
+       ],
+       "title": "V1",
+       "titleType": "character"
+      },
+      "type": "ScaleContinuous"
+     },
+     "yAxis": {
+      "settings": {
+       "breaks": [
+        0,
+        0.0105
+       ],
+       "breaksType": "range",
+       "expand": [
+        0.05,
+        0,
+        0.05,
+        0
+       ],
+       "limits": [
+        0,
+        0.0105
+       ],
+       "limitsType": "breaks",
+       "range": [
+        0,
+        0.0105,
+        0.0105
+       ],
+       "title": "Density",
+       "titleType": "character"
+      },
+      "type": "ScaleContinuous"
+     }
+    },
+    "editable": false,
+    "export": null,
+    "height": 320,
+    "interactive": false,
+    "interactiveConvertError": "",
+    "interactiveJsonData": "",
+    "name": "synthetic_oldstamp",
+    "reasonNotEditable": "unknown reason",
+    "revision": 0,
+    "status": "complete",
+    "title": "Synthetic old-stamp",
+    "width": 480,
+    "editStatus": "fatalError",
+    "errorType": "fatalError"
    }
   },
   "initCollapsed": false,
