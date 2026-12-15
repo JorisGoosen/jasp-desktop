@@ -99,7 +99,6 @@
      }
     },
     "editable": true,
-    "errorType": "success",
     "export": null,
     "height": 320,
     "interactive": false,
@@ -110,7 +109,8 @@
     "revision": 0,
     "status": "complete",
     "title": "Synthetic static",
-    "width": 480
+    "width": 480,
+    "editStatus": "success"
    },
    "synthetic_fatal": {
     "aspectRatio": 0,
@@ -188,7 +188,6 @@
      }
     },
     "editable": false,
-    "errorType": "fatalError",
     "export": null,
     "height": 320,
     "interactive": false,
@@ -203,7 +202,8 @@
     "error": {
      "errorMessage": "Synthetic fatal error for the smoke test",
      "errorType": "fatalError"
-    }
+    },
+    "editStatus": "fatalError"
    }
   },
   "initCollapsed": false,

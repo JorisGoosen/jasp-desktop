@@ -305,7 +305,7 @@ def _image_entry(name, title, error_type):
     return {
         "name": name, "title": title, "status": "complete", "revision": 0,
         "data": "resources/0/%s.png" % name, "width": 320, "height": 240,
-        "errorType": error_type, "editable": error_type == "success",
+        "editStatus": error_type, "editable": error_type == "success",
         "interactive": False, "interactiveJsonData": "",
         "interactiveConvertError": "", "aspectRatio": 0.0, "convertible": True,
         "export": None, "reasonNotEditable": "unknown reason",
