@@ -26,7 +26,11 @@ void ImgSchemeHandler::createUrlScheme()
 
 void ImgSchemeHandler::requestStarted(QWebEngineUrlRequestJob *request)
 {
-	QString filePath	= request->requestUrl().toString(QUrl::RemoveScheme | QUrl::RemoveQuery);
+	//The page builds the url as scheme + "//" + relativePath, so QUrl parses the first
+	//path segment as the HOST: the relative path is host + path. toString(RemoveScheme)
+	//kept a leading "//" and the split below then produced an empty module name,
+	//rejecting every module image.
+	QString filePath	= request->requestUrl().host() + request->requestUrl().path();
 
 	Log::log() << "ImgSchemeHandler got file: " << filePath << std::endl;
 

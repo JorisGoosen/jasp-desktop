@@ -685,6 +685,14 @@ $(document).ready(function () {
       // inline error box the tables use, scoped to this analysis only.
       console.error("Rendering analysis " + analysis.id + " failed:", err);
       var renderError = err && err.message ? err.message : String(err);
+      // render() detaches $el and puts an id-less clone in its place; an
+      // exception before the final swap leaves the clone in the document and
+      // $el detached, so an error box appended to $el would be invisible.
+      if (!jaspWidget.$el.parent().length) {
+        var $orphanClone = jaspWidget.$el.siblings(".jasp-analysis:not([id])").first();
+        if ($orphanClone.length)
+          $orphanClone.replaceWith(jaspWidget.$el);
+      }
       jaspWidget.$el.addClass("error-state");
       jaspWidget.$el.append(
         '<div class="error-message-positioner" role="alert" aria-live="assertive" aria-atomic="true">' +

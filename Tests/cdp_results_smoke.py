@@ -45,6 +45,7 @@ with on a bad command line), 3 = missing websocket dependency.
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -283,6 +284,163 @@ def check_block_navigation(page, failures):
         print("check 4: PASS")
 
 
+# ---------------------------------------------------------------------------
+# Synthetic plot mode: no R, no analyses - inject a results JSON through the
+# real window.analysisChanged entry point and assert plots render.
+# ---------------------------------------------------------------------------
+
+def _tiny_png():
+    """An 8x8 blue RGB PNG, built by hand so the test needs no assets."""
+    import struct, zlib
+    def chunk(typ, data):
+        return (struct.pack(">I", len(data)) + typ + data
+                + struct.pack(">I", zlib.crc32(typ + data) & 0xffffffff))
+    ihdr = struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0)
+    raw = b"".join(b"\x00" + bytes([30, 60, 200]) * 8 for _ in range(8))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def _image_entry(name, title, error_type):
+    return {
+        "name": name, "title": title, "status": "complete", "revision": 0,
+        "data": "resources/0/%s.png" % name, "width": 320, "height": 240,
+        "errorType": error_type, "editable": error_type == "success",
+        "interactive": False, "interactiveJsonData": "",
+        "interactiveConvertError": "", "aspectRatio": 0.0, "convertible": True,
+        "export": None, "reasonNotEditable": "unknown reason",
+    }
+
+
+def _synthetic_analysis_json():
+    """Results shape captured from a real RPC analysis run (the SPA is picky
+    about the exact collection/entry structure) with the plot entries rewritten
+    to the synthetic pngs and one entry flipped to fatalError."""
+    fixture_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "Tests", "TestLibrary", "cdp", "synthetic-plot-results.json")
+    results = json.load(open(fixture_path))
+    return {
+        "id": 424242, "name": "SyntheticPlotSmoke", "title": "Synthetic Plot Smoke",
+        "titleDef": "Synthetic Plot Smoke", "filterId": 1, "dataSetId": -1,
+        "dataSet": "", "dataSpec": "", "filter": "", "filterTitle": "",
+        "rfile": "", "isReport": False, "hasReport": False, "progress": 1,
+        "options": {"": ""}, "status": "complete",
+        "results": results,
+    }
+
+
+def run_synthetic_plot(args, failures):
+    """Launch JASP, drop a png in the session temp, inject the analysis, assert."""
+    import subprocess, shlex, tempfile, glob
+
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    jasp_bin = args.jasp_bin or os.path.join(repo, "build", "Desktop", "JASP")
+    if not os.path.isfile(jasp_bin):
+        failures.append("jasp binary not found: %s" % jasp_bin)
+        return
+
+    log_path = os.path.join(tempfile.gettempdir(), "jasp-synthetic-plot-smoke.log")
+    if os.path.exists(log_path):
+        os.remove(log_path)
+    env = dict(os.environ, QTWEBENGINE_CHROMIUM_FLAGS="--remote-debugging-port=%d" % args.port)
+    proc = subprocess.Popen([jasp_bin, "-platform", "offscreen"], stdout=open(log_path, "ab"),
+                            stderr=subprocess.STDOUT, start_new_session=True, env=env)
+    try:
+        target = find_results_target(args.host, args.port, args.url_substring, args.wait)
+        ws_url = target.get("webSocketDebuggerUrl")
+        page = open_cdp(ws_url)
+        if page is None:
+            failures.append("websocket package missing for the CDP transport")
+            return
+
+        try:
+            # session dir shows up in the log once the workspace is created
+            session_dir = None
+            deadline = time.time() + 60
+            while time.time() < deadline and session_dir is None:
+                m = re.search(r"Creating session dir at (\S+)", open(log_path).read())
+                if m:
+                    session_dir = m.group(1).rstrip("/")
+                else:
+                    time.sleep(1.0)
+            if not session_dir:
+                failures.append("could not discover the session dir from the JASP log")
+                return
+            os.makedirs(os.path.join(session_dir, "resources", "0"), exist_ok=True)
+            with open(os.path.join(session_dir, "resources", "0", "synthetic_static.png"), "wb") as f:
+                f.write(_tiny_png())
+            with open(os.path.join(session_dir, "resources", "0", "synthetic_fatal.png"), "wb") as f:
+                f.write(_tiny_png())
+
+            payload = json.dumps(_synthetic_analysis_json()).replace("\\", "\\").replace("'", "\\'")
+            page.evaluate("window.__errs = []; var __oe = console.error; console.error = function(){ var e = arguments[1]; window.__errs.push((e && e.stack) ? e.stack : Array.prototype.join.call(arguments, ' ')); __oe.apply(console, arguments); };")
+            inject_result = page.evaluate(
+                "(function(){ try { window.analysisChanged(JSON.parse('%s')); "
+                "return 'ok'; } catch(e) { return 'ERR ' + e.message; } })();" % payload)
+            stack = page.evaluate(
+                "(function(){ var v = analysesGlobal.analyses[0]; "
+                "try { v.render(); return 'render ok'; } catch(e) { return (e && e.stack ? e.stack : String(e)).slice(0, 600); } })();")
+            print("render stack:", stack)
+            print("console errors:", page.evaluate("JSON.stringify(window.__errs)"))
+            print("inject:", inject_result)
+            print("page state:", page.evaluate("""(() => {
+                var v = analysesGlobal.analyses[0];
+                var m = v && v.model;
+                return {
+                    count: analysesGlobal.analyses.length,
+                    modelKeys: m ? Object.keys(m.attributes) : 'no model',
+                    resultsType: m ? typeof m.get('results') : '-',
+                    resultsKeys: m && m.get('results') ? Object.keys(m.get('results')) : '-',
+                    status: m ? m.get('status') : '-',
+                    synthAnywhere: document.body.innerHTML.indexOf('Synthetic') >= 0,
+                    analysisEls: document.querySelectorAll('.jasp-analysis').length
+                };
+            })()"""))
+
+            # static plots are CSS background-image divs; the plot:// resource only
+            # appears in the resource timing once it actually loaded
+            page.evaluate("window.__plotLoaded = ''; const __i = new Image(); "
+                          "__i.onload = () => { window.__plotLoaded = 'loaded'; }; "
+                          "__i.onerror = () => { window.__plotLoaded = 'error'; }; "
+                          "__i.src = 'plot://resources/0/synthetic_static.png?rev=0';")
+            loaded = ""
+            deadline = time.time() + 30
+            while time.time() < deadline and loaded == "":
+                loaded = page.evaluate("window.__plotLoaded")
+                time.sleep(1.0)
+
+            stats = page.evaluate("""(() => ({
+                divs: document.querySelectorAll('.jasp-image-image').length,
+                errorBoxes: document.querySelectorAll('.error-message-box').length,
+                staticBg: [...document.querySelectorAll('.jasp-image-image')]
+                            .filter(d => (d.style.backgroundImage || '').indexOf('plot://') >= 0).length
+            }))()""")
+            print("synthetic plot state: %s" % json.dumps(stats))
+            print("fatal div:", page.evaluate("""(() => {
+                var d = document.querySelector('.jasp-image-image#resources-0-synthetic-fatal-png');
+                return d ? d.outerHTML.slice(0, 400) : 'not found';
+            })()"""))
+            print("error boxes:", page.evaluate("document.querySelectorAll('.error-message-box').length"))
+            if stats.get("divs", 0) < 2:
+                failures.append("expected 2 synthetic plot divs, saw %s" % stats.get("divs"))
+            if stats.get("errorBoxes", 0) != 1:
+                failures.append("expected exactly 1 rendered error box (fatalError entry), saw %s"
+                                % stats.get("errorBoxes"))
+            if stats.get("staticBg", 0) < 1:
+                failures.append("expected a static plot with a plot:// background image, saw %s"
+                                % stats.get("staticBg"))
+            if loaded != "loaded":
+                failures.append("the plot:// image did not load through the scheme handler (got '%s')" % loaded)
+        finally:
+            page.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="CDP smoke test for the JASP results page accessibility (see module docstring).")
@@ -294,7 +452,27 @@ def main():
                         help="seconds to wait for the target to appear (default 60)")
     parser.add_argument("--allow-empty-label", action="append", default=[],
                         help="th aria-label that may legitimately have empty textContent (repeatable)")
+    parser.add_argument("--synthetic-plot", action="store_true",
+                        help="launch JASP and inject a synthetic results JSON with plots; "
+                             "asserts they render without needing R or analyses")
+    parser.add_argument("--jasp-bin", default="",
+                        help="JASP binary for --synthetic-plot (default <repo>/build/Desktop/JASP)")
     args = parser.parse_args()
+
+    if args.synthetic_plot:
+        failures = []
+        try:
+            run_synthetic_plot(args, failures)
+        except Exception as exc:
+            print("FAIL: synthetic plot run error: %s" % exc, file=sys.stderr)
+            return 2
+        if failures:
+            print("\nSMOKE FAILED (%d problem(s)):" % len(failures))
+            for failure in failures:
+                print("  - %s" % failure)
+            return 1
+        print("\nSMOKE PASSED: synthetic plots render")
+        return 0
 
     try:
         target = find_results_target(args.host, args.port, args.url_substring, args.wait)

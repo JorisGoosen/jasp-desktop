@@ -20,12 +20,18 @@ void PlotSchemeHandler::requestStarted(QWebEngineUrlRequestJob *request)
 	QUrl	fileUrl		= request->requestUrl();
 	//Maybe we could remove the whole ?rev=number thing because we are not caching anything here. But maybe webengine does, Im leaving it for now to avoid too many changes.
 
+	//The page builds the url as scheme + "//" + relativePath, so QUrl parses the first
+	//path segment as the HOST: the session-relative path is host + path, not
+	//toString(RemoveScheme) (which keeps a leading "//" and then fails containment,
+	//leaving every static plot blank).
+	const QString relative = fileUrl.host() + fileUrl.path();
+
 	//The URL path is untrusted: it must resolve inside the session directory, and the
 	//resolved path must really end in .png (the old substring check accepted
 	//"x.png/../../etc/passwd" and any path merely containing ".png").
 	const QString resolved = SchemeHandlerUtils::containedPathUnderRoot(
 		QString::fromStdString(TempFiles::sessionDirName()),
-		fileUrl.toString(QUrl::RemoveScheme | QUrl::RemoveQuery));
+		relative);
 
 	if(resolved.isEmpty())
 	{
